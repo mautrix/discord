@@ -67,7 +67,7 @@ func (d *DiscordChatResync) GetChatInfo(ctx context.Context, portal *bridgev2.Po
 }
 
 func (d *DiscordChatResync) ShouldCreatePortal() bool {
-	return d.createPortal
+	return d.createPortal && !d.channel.IsSpam
 }
 
 // compareMessageIDs compares two Discord message IDs.
@@ -101,6 +101,10 @@ func (d *DiscordChatResync) CheckNeedsBackfill(ctx context.Context, latestBridge
 		Str("resyncing_guild_id", d.channel.GuildID).
 		Bool("has_latest_bridged", latestBridged != nil).
 		Logger()
+
+	if isPostChannel(d.channel) {
+		return false, nil
+	}
 
 	if latestBridged == nil {
 		needsBackfill := d.channel.LastMessageID != ""

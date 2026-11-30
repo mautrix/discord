@@ -69,7 +69,7 @@ func (d *DiscordConnector) GetCapabilities() *bridgev2.NetworkGeneralCapabilitie
 }
 
 func (d *DiscordConnector) GetBridgeInfoVersion() (info, caps int) {
-	return 1, 7
+	return 1, 8
 }
 
 /*func supportedIfFFmpeg() event.CapabilitySupportLevel {
@@ -80,7 +80,7 @@ func (d *DiscordConnector) GetBridgeInfoVersion() (info, caps int) {
 }*/
 
 func capID() string {
-	base := "fi.mau.discord.capabilities.2026_11_09"
+	base := "fi.mau.discord.capabilities.2026_11_30"
 	if ffmpeg.Supported() {
 		return base + "+ffmpeg"
 	}
@@ -196,6 +196,17 @@ var discordCaps = &event.RoomFeatures{
 			MaxCaptionLength: MaxTextLength,
 			MaxSize:          MaxFileSize,
 		},
+		event.CapMsgSticker: {
+			MimeTypes: map[string]event.CapabilitySupportLevel{
+				"image/png":         event.CapLevelFullySupported,
+				"image/apng":        event.CapLevelFullySupported,
+				"image/gif":         event.CapLevelFullySupported,
+				"image/webp":        event.CapLevelFullySupported,
+				"video/lottie+json": event.CapLevelPartialSupport,
+				"image/*":           event.CapLevelPartialSupport,
+			},
+			MaxSize: MaxFileSize,
+		},
 		event.CapMsgGIF: {
 			MimeTypes: map[string]event.CapabilitySupportLevel{
 				"image/gif": event.CapLevelFullySupported,
@@ -267,7 +278,9 @@ func (d *DiscordClient) withAccountLimits(caps *event.RoomFeatures, guildID stri
 	caps.MaxTextLength = maxText
 	for _, file := range caps.File {
 		file.MaxSize = maxFileSize
-		file.MaxCaptionLength = maxText
+		if file.MaxCaptionLength > 0 {
+			file.MaxCaptionLength = maxText
+		}
 	}
 	return caps
 }

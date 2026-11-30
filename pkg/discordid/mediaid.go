@@ -28,8 +28,9 @@ import (
 type DirectMediaType byte
 
 const (
-	DirectMediaTypeV1     DirectMediaType = 1
-	DirectMediaTypeAvatar DirectMediaType = 2
+	DirectMediaTypeV1      DirectMediaType = 1
+	DirectMediaTypeAvatar  DirectMediaType = 2
+	DirectMediaTypeSticker DirectMediaType = 3
 
 	encodedSnowflakeSize = 8
 	encodedMediaIDV1Size = 1 + 4*encodedSnowflakeSize
@@ -224,4 +225,39 @@ func ParseAvatarMediaID(mediaID networkid.MediaID) (*AvatarInfo, error) {
 		info.GuildID = strconv.FormatUint(guildID, 10)
 	}
 	return info, nil
+}
+
+type StickerInfo struct {
+	ID         string
+	FormatType discordgo.StickerFormat
+}
+
+func (si *StickerInfo) URL() string {
+	return discordgo.EndpointStickerImage(si.ID, si.FormatType)
+}
+
+func (si *StickerInfo) Encode() (networkid.MediaID, error) {
+	if si.FormatType < discordgo.StickerFormatTypePNG || si.FormatType > discordgo.StickerFormatTypeGIF {
+		return nil, fmt.Errorf("invalid sticker format %d", si.FormatType)
+	}
+	stickerID, err := strconv.ParseUint(si.ID, 10, 64)
+	if err != nil {
+		return nil, fmt.Errorf("invalid sticker id: %w", err)
+	}
+	buf := make([]byte, 1, 1+encodedSnowflakeSize+1)
+	buf[0] = byte(DirectMediaTypeSticker)
+	buf = binary.BigEndian.AppendUint64(buf, stickerID)
+	return append(buf, byte(si.FormatType)), nil
+}
+
+func ParseStickerMediaID(mediaID networkid.MediaID) (*StickerInfo, error) {
+	const size = 1 + encodedSnowflakeSize + 1
+	if len(mediaID) != size || DirectMediaType(mediaID[0]) != DirectMediaTypeSticker {
+		return nil, fmt.Errorf("not a sticker media ID")
+	}
+	format := discordgo.StickerFormat(mediaID[size-1])
+	if format < discordgo.StickerFormatTypePNG || format > discordgo.StickerFormatTypeGIF {
+		return nil, fmt.Errorf("invalid sticker format %d", format)
+	}
+	return &StickerInfo{ID: strconv.FormatUint(binary.BigEndian.Uint64(mediaID[1:]), 10), FormatType: format}, nil
 }

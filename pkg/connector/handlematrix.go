@@ -125,7 +125,7 @@ func (d *DiscordClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.M
 		return nil, err
 	}
 
-	sendReq, err := d.connector.MsgConv.ToDiscord(ctx, d.Session, msg, channelID, refererOpt)
+	sendReq, err := d.connector.MsgConv.ToDiscord(ctx, d.Session, msg, channelID, refererOpt, true)
 	if err != nil {
 		return nil, d.tryWrappingError(ctx, err)
 	}
@@ -170,7 +170,18 @@ func (d *DiscordClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.M
 		pendingMsg.ThreadRoot = discordid.MakeMessageID(threadRootRemoteID)
 	}
 	msg.AddPendingToSave(pendingMsg, txnID, nil)
+	isNativeSticker := sendReq.StickerIDs != nil
 	sentMsg, err := d.Session.ChannelMessageSendComplex(channelID, sendReq, refererOpt, discordgo.WithContext(ctx))
+	if isNativeSticker && isStickerRejection(err) && (msg.Content.Info == nil || msg.Content.Info.MimeType != "video/lottie+json") {
+		log.Warn().Err(err).Msg("Discord rejected sticker, sending it as an image")
+		imageReq, convErr := d.connector.MsgConv.ToDiscord(ctx, d.Session, msg, channelID, refererOpt, false)
+		if convErr != nil {
+			msg.RemovePending(txnID)
+			return nil, d.tryWrappingError(ctx, convErr)
+		}
+		imageReq.Nonce, imageReq.Reference = sendReq.Nonce, sendReq.Reference
+		sentMsg, err = d.Session.ChannelMessageSendComplex(channelID, imageReq, refererOpt, discordgo.WithContext(ctx))
+	}
 	if err != nil {
 		var restErr *discordgo.RESTError
 		if errors.As(err, &restErr) {

@@ -46,12 +46,21 @@ func (d *DiscordConnector) Download(
 	params map[string]string,
 ) (mediaproxy.GetMediaResponse, error) {
 	forceDisableProxy := params["fi.mau.discord.force_disable_proxy"] == "true"
-	if len(mediaID) > 0 && discordid.DirectMediaType(mediaID[0]) == discordid.DirectMediaTypeAvatar {
-		avatar, err := discordid.ParseAvatarMediaID(mediaID)
-		if err != nil {
-			return nil, fmt.Errorf("failed to parse avatar media id for download: %w", err)
+	if len(mediaID) > 0 {
+		switch discordid.DirectMediaType(mediaID[0]) {
+		case discordid.DirectMediaTypeAvatar:
+			avatar, err := discordid.ParseAvatarMediaID(mediaID)
+			if err != nil {
+				return nil, fmt.Errorf("failed to parse avatar media id for download: %w", err)
+			}
+			return d.downloadURL(ctx, avatar.URL(), time.Time{}, forceDisableProxy)
+		case discordid.DirectMediaTypeSticker:
+			sticker, err := discordid.ParseStickerMediaID(mediaID)
+			if err != nil {
+				return nil, fmt.Errorf("failed to parse sticker media id for download: %w", err)
+			}
+			return d.downloadURL(ctx, sticker.URL(), time.Time{}, forceDisableProxy)
 		}
-		return d.downloadURL(ctx, avatar.URL(), time.Time{}, forceDisableProxy)
 	}
 	info, err := discordid.ParseMediaID(mediaID)
 	if err != nil {

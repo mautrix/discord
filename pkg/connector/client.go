@@ -1484,9 +1484,10 @@ func (d *DiscordClient) tryWrappingError(ctx context.Context, err error) error {
 }
 
 const (
-	errCodeNoMutualGuilds        = 50278
-	errCodeMissingAgeGatedAccess = 50269
-	discordDMHelpURL             = "https://support.discord.com/hc/en-us/articles/360060145013"
+	errCodeNoMutualGuilds                 = 50278
+	errCodeMissingAgeGatedAccess          = 50269
+	errCodeFriendRequestNeedsConfirmation = 80013
+	discordDMHelpURL                      = "https://support.discord.com/hc/en-us/articles/360060145013"
 )
 
 func isUnknownMessage(err error) bool {
@@ -1606,6 +1607,10 @@ func (d *DiscordClient) relationshipWithUserID(userID string) *discordgo.Relatio
 	defer d.relationshipLock.RUnlock()
 
 	return d.relationships[userID]
+}
+
+func isPendingFriendRequest(rel *discordgo.Relationship) bool {
+	return rel != nil && rel.Type == discordgo.RelationshipIncomingFriendRequest && !rel.IsSpamRequest
 }
 
 func (d *DiscordClient) relationshipWithDMRecipient(ch *discordgo.Channel) *discordgo.Relationship {

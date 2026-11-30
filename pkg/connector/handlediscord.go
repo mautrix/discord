@@ -842,7 +842,7 @@ func (d *DiscordClient) handlePresenceUpdate(ctx context.Context, evt *discordgo
 		return
 	}
 
-	log.Debug().Msg("Dispatching ghost info update after profile change")
+	log.Trace().Msg("Dispatching ghost info update after profile change")
 	ghost.UpdateInfo(ctx, d.getUserInfo(ctx, merged))
 }
 

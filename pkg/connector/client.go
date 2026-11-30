@@ -61,6 +61,9 @@ type DiscordClient struct {
 	markedOpened     map[string]time.Time
 	markedOpenedLock sync.Mutex
 
+	channelEvents     map[string][]any
+	channelEventsLock sync.Mutex
+
 	// A map of guild ID (or "" for the settings concerning private channels)
 	// to its corresponding UserGuildSettings.
 	guildSettings     map[string]*discordgo.UserGuildSettings
@@ -82,6 +85,8 @@ type DiscordClient struct {
 
 	lastSendAttemptMutex sync.Mutex
 	lastSendAttempt      *SendAttempt
+
+	bridgedGuildsLock sync.RWMutex
 
 	vitalsMu  sync.Mutex // guards vitals and safetyHub
 	vitals    *vitals
@@ -115,6 +120,7 @@ func (d *DiscordConnector) LoadUserLogin(ctx context.Context, login *bridgev2.Us
 		readStates:      make(map[string]*discordgo.ReadState),
 		relationships:   make(map[string]*discordgo.Relationship),
 		historyFetchSem: make(chan struct{}, maxConcurrentHistoryFetches),
+		channelEvents:   make(map[string][]any),
 	}
 	login.Client = &cl
 
@@ -282,6 +288,19 @@ func (d *DiscordClient) tokenInvalidated(ctx context.Context, circumstance strin
 	}
 }
 
+func (d *DiscordClient) saveRefreshedToken(ctx context.Context, token string) {
+	meta := d.userLoginMetadata()
+	if meta.Token == token {
+		return
+	}
+	log := zerolog.Ctx(ctx)
+	log.Info().Msg("Discord sent a refreshed token in READY, saving it")
+	meta.Token = token
+	if err := d.UserLogin.Save(ctx); err != nil {
+		log.Err(err).Msg("Failed to save refreshed token")
+	}
+}
+
 func (d *DiscordClient) connectRetrying(ctx context.Context, retryCount int, prevStop *context.CancelFunc) {
 	retryCtx, cancel := context.WithCancel(ctx)
 	if prevStop == nil {
@@ -368,7 +387,153 @@ func (d *DiscordClient) handleDiscordEventSync(event any) {
 	// else we might end up inadvertently relying on goroutine scheduling.
 	d.handleDiscordStateEvent(event)
 
-	go d.handleDiscordEvent(event)
+	if d.isUnbridgedGuildEvent(event) {
+		return
+	}
+	if channelID := d.orderedEventChannelID(event); channelID != "" {
+		d.queueChannelEvent(channelID, event)
+	} else {
+		go d.handleDiscordEvent(event)
+	}
+}
+
+func (d *DiscordClient) orderedEventChannelID(event any) string {
+	channelID := eventChannelID(event)
+	if channelID == "" || d.Session == nil || d.Session.State == nil {
+		return channelID
+	}
+	if ch, err := d.Session.State.Channel(channelID); err == nil {
+		if ch.IsThread() && ch.ParentID != "" {
+			return ch.ParentID
+		}
+		return channelID
+	}
+	dbThread, err := d.connector.DB.Thread.GetByThreadChannelID(
+		d.UserLogin.Log.WithContext(context.Background()),
+		discordid.ParseUserLoginID(d.UserLogin.ID),
+		channelID,
+	)
+	if err == nil && dbThread != nil && dbThread.ParentChannelID != "" {
+		return dbThread.ParentChannelID
+	}
+	return channelID
+}
+
+func eventChannelID(event any) string {
+	switch evt := event.(type) {
+	case *discordgo.MessageCreate:
+		return messageChannelID(evt.Message)
+	case *discordgo.MessageUpdate:
+		return messageChannelID(evt.Message)
+	case *discordgo.MessageDelete:
+		return messageChannelID(evt.Message)
+	case *discordgo.MessageReactionAdd:
+		return reactionChannelID(evt.MessageReaction)
+	case *discordgo.MessageReactionRemove:
+		return reactionChannelID(evt.MessageReaction)
+	case *discordgo.MessageReactionRemoveAll:
+		return reactionChannelID(evt.MessageReaction)
+	case *discordgo.MessageReactionRemoveEmoji:
+		return reactionChannelID(evt.MessageReaction)
+	case *discordgo.MessageReactionAddMany:
+		return evt.ChannelID
+	case *discordgo.MessageDeleteBulk:
+		return evt.ChannelID
+	case *discordgo.MessageAck:
+		return evt.ChannelID
+	}
+	return ""
+}
+
+func messageChannelID(msg *discordgo.Message) string {
+	if msg == nil {
+		return ""
+	}
+	return msg.ChannelID
+}
+
+func reactionChannelID(reaction *discordgo.MessageReaction) string {
+	if reaction == nil {
+		return ""
+	}
+	return reaction.ChannelID
+}
+
+func (d *DiscordClient) queueChannelEvent(channelID string, event any) {
+	d.channelEventsLock.Lock()
+	queue, running := d.channelEvents[channelID]
+	d.channelEvents[channelID] = append(queue, event)
+	d.channelEventsLock.Unlock()
+	if !running {
+		go d.runChannelEvents(channelID)
+	}
+}
+
+func (d *DiscordClient) runChannelEvents(channelID string) {
+	for {
+		d.channelEventsLock.Lock()
+		queue := d.channelEvents[channelID]
+		if len(queue) == 0 {
+			delete(d.channelEvents, channelID)
+			d.channelEventsLock.Unlock()
+			return
+		}
+		event := queue[0]
+		queue[0] = nil
+		d.channelEvents[channelID] = queue[1:]
+		d.channelEventsLock.Unlock()
+		d.handleDiscordEvent(event)
+	}
+}
+
+func (d *DiscordClient) isUnbridgedGuildEvent(event any) bool {
+	var guildID string
+	switch evt := event.(type) {
+	case *discordgo.Event:
+		return true
+	case *discordgo.MessageCreate:
+		if evt.Message == nil {
+			return false
+		}
+		guildID = evt.GuildID
+	case *discordgo.MessageUpdate:
+		if evt.Message == nil {
+			return false
+		}
+		guildID = evt.GuildID
+	case *discordgo.MessageDelete:
+		if evt.Message == nil {
+			return false
+		}
+		guildID = evt.GuildID
+	case *discordgo.MessageReactionAdd:
+		if evt.MessageReaction == nil {
+			return false
+		}
+		guildID = evt.GuildID
+	case *discordgo.MessageReactionRemove:
+		if evt.MessageReaction == nil {
+			return false
+		}
+		guildID = evt.GuildID
+	case *discordgo.TypingStart:
+		guildID = evt.GuildID
+	case *discordgo.ThreadCreate:
+		if evt.Channel == nil {
+			return false
+		}
+		guildID = evt.GuildID
+	case *discordgo.ThreadUpdate:
+		if evt.Channel == nil {
+			return false
+		}
+		guildID = evt.GuildID
+	case *discordgo.ThreadListSync:
+		guildID = evt.GuildID
+	default:
+		return false
+	}
+	return guildID != "" && !d.guildIsBridged(guildID)
 }
 
 func (d *DiscordClient) connect(ctx context.Context) error {
@@ -376,6 +541,15 @@ func (d *DiscordClient) connect(ctx context.Context) error {
 	log.Info().Msg("Opening session")
 
 	d.Session.EventHandler = d.handleDiscordEventSync
+
+	if d.Session.IsUser {
+		loadCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		err := d.Session.LoadMainPage(loadCtx)
+		cancel()
+		if err != nil {
+			log.Warn().Err(err).Msg("Failed to load Discord main page, using fallback build number")
+		}
+	}
 
 	// Open() returns once the first frame after IDENTIFY has been processed.
 	// In the common case that's READY (or RESUMED), which is dispatched to our
@@ -730,11 +904,13 @@ func (d *DiscordClient) bridgedGuildIDs() map[string]struct{} {
 	bridgingGuildIDs := map[string]struct{}{}
 
 	// guilds that were bridged via the provisioning api
+	d.bridgedGuildsLock.RLock()
 	for guildID, bridged := range meta.BridgedGuildIDs {
 		if bridged {
 			bridgingGuildIDs[guildID] = struct{}{}
 		}
 	}
+	d.bridgedGuildsLock.RUnlock()
 
 	// guilds that were declared in the configuration file
 	for _, guildID := range d.connector.Config.Guilds.BridgingGuildIDs {
@@ -742,6 +918,29 @@ func (d *DiscordClient) bridgedGuildIDs() map[string]struct{} {
 	}
 
 	return bridgingGuildIDs
+}
+
+func (d *DiscordClient) guildIsBridged(guildID string) bool {
+	d.bridgedGuildsLock.RLock()
+	bridged := d.userLoginMetadata().BridgedGuildIDs[guildID]
+	d.bridgedGuildsLock.RUnlock()
+	return bridged || slices.Contains(d.connector.Config.Guilds.BridgingGuildIDs, guildID)
+}
+
+func (d *DiscordClient) setGuildBridged(guildID string, bridged bool) (wasBridged bool) {
+	d.bridgedGuildsLock.Lock()
+	defer d.bridgedGuildsLock.Unlock()
+	meta := d.userLoginMetadata()
+	_, wasBridged = meta.BridgedGuildIDs[guildID]
+	if bridged {
+		if meta.BridgedGuildIDs == nil {
+			meta.BridgedGuildIDs = map[string]bool{}
+		}
+		meta.BridgedGuildIDs[guildID] = true
+	} else {
+		delete(meta.BridgedGuildIDs, guildID)
+	}
+	return
 }
 
 func (d *DiscordClient) syncGuilds(ctx context.Context) {
@@ -884,18 +1083,15 @@ func (d *DiscordClient) shouldBridgeChannel(
 		}
 	}
 
-	// Only ever bridge guild text channels.
-	// TODO(skip): Consider bridging voice channels (make sure to check for the
-	// right permission bits)?
-	if ch.Type != discordgo.ChannelTypeGuildText && ch.Type != discordgo.ChannelTypeGuildNews {
+	switch ch.Type {
+	case discordgo.ChannelTypeGuildText, discordgo.ChannelTypeGuildNews,
+		discordgo.ChannelTypeGuildVoice, discordgo.ChannelTypeGuildStageVoice,
+		discordgo.ChannelTypeGuildForum, discordgo.ChannelTypeGuildMedia:
+	default:
 		return false
 	}
 
-	if !d.canSeeGuildChannel(ctx, ch) {
-		return false
-	}
-
-	return true
+	return d.canSeeGuildChannel(ctx, ch)
 }
 
 func (d *DiscordClient) syncGuild(ctx context.Context, guildID string) error {
@@ -1089,7 +1285,10 @@ func (d *DiscordClient) computeMutedUntil(muted bool, cfg *discordgo.MuteConfig)
 // This method works with private channels if an empty string is passed as the
 // guild ID.
 func (d *DiscordClient) channelMutedUntil(guildID, parentID, channelID string) time.Time {
-	settings := d.guildSettingsForGuildID(guildID)
+	return d.mutedUntilWithSettings(d.guildSettingsForGuildID(guildID), parentID, channelID)
+}
+
+func (d *DiscordClient) mutedUntilWithSettings(settings *discordgo.UserGuildSettings, parentID, channelID string) time.Time {
 	if settings == nil {
 		return bridgev2.Unmuted
 	}
@@ -1285,8 +1484,9 @@ func (d *DiscordClient) tryWrappingError(ctx context.Context, err error) error {
 }
 
 const (
-	errCodeNoMutualGuilds = 50278
-	discordDMHelpURL      = "https://support.discord.com/hc/en-us/articles/360060145013"
+	errCodeNoMutualGuilds        = 50278
+	errCodeMissingAgeGatedAccess = 50269
+	discordDMHelpURL             = "https://support.discord.com/hc/en-us/articles/360060145013"
 )
 
 func isUnknownMessage(err error) bool {

@@ -204,8 +204,10 @@ func (mc *MessageConverter) ToMatrix(
 		pmp = &profile
 	}
 
-	if pmp != nil {
-		for _, part := range parts {
+	dbMeta := discordid.NewMessageMetadata(msg)
+	for _, part := range parts {
+		part.DBMetadata = dbMeta
+		if pmp != nil {
 			part.Content.BeeperPerMessageProfile = pmp
 		}
 	}
@@ -364,6 +366,13 @@ func (mc *MessageConverter) renderDiscordTextMessage(ctx context.Context, intent
 
 	var htmlParts []string
 
+	if msg.ID == msg.ChannelID {
+		session := ctx.Value(contextKeyDiscordClient).(*discordgo.Session)
+		if post, err := session.State.Channel(msg.ChannelID); err == nil && post.Name != "" {
+			htmlParts = append(htmlParts, fmt.Sprintf("<p><strong>%s</strong></p>", html.EscapeString(post.Name)))
+		}
+	}
+
 	if msg.Interaction != nil {
 		ghost, err := mc.Bridge.GetGhostByID(ctx, discordid.MakeUserID(msg.Interaction.User.ID))
 		// TODO(skip): Try doing ghost.UpdateInfoIfNecessary.
@@ -423,11 +432,9 @@ func (mc *MessageConverter) renderDiscordTextMessage(ctx context.Context, intent
 	}
 
 	content := format.HTMLToContent(fullHTML)
-	extraContent := map[string]any{
-		"com.beeper.linkpreviews": previews,
-	}
+	content.BeeperLinkPreviews = previews
 
-	return &bridgev2.ConvertedMessagePart{Type: event.EventMessage, Content: &content, Extra: extraContent}
+	return &bridgev2.ConvertedMessagePart{Type: event.EventMessage, Content: &content}
 }
 
 var errForwardedPortalNotFound = errors.New("containing portal for forwarded message doesn't exist")
@@ -751,7 +758,7 @@ func (mc *MessageConverter) renderDiscordRichEmbed(ctx context.Context, source *
 		var authorHTML string
 		authorNameHTML := html.EscapeString(embed.Author.Name)
 		if embed.Author.URL != "" {
-			authorNameHTML = fmt.Sprintf(embedHTMLAuthorLink, embed.Author.URL, authorNameHTML)
+			authorNameHTML = fmt.Sprintf(embedHTMLAuthorLink, html.EscapeString(embed.Author.URL), authorNameHTML)
 		}
 		authorHTML = fmt.Sprintf(embedHTMLAuthorPlain, authorNameHTML)
 		if embed.Author.ProxyIconURL != "" {

@@ -23,6 +23,8 @@ import (
 	"maps"
 	"math"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -47,6 +49,8 @@ var (
 	_ bridgev2.MuteHandlingNetworkAPI            = (*DiscordClient)(nil)
 	_ bridgev2.UserBlockingNetworkAPI            = (*DiscordClient)(nil)
 	_ bridgev2.MessageRequestAcceptingNetworkAPI = (*DiscordClient)(nil)
+	_ bridgev2.MarkedUnreadHandlingNetworkAPI    = (*DiscordClient)(nil)
+	_ bridgev2.DeleteChatHandlingNetworkAPI      = (*DiscordClient)(nil)
 )
 
 type contextKey int
@@ -106,6 +110,14 @@ func (d *DiscordClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.M
 
 	ch := d.channelWithID(ctx, channelID)
 	ctx = context.WithValue(ctx, contextKeyChannel, ch)
+
+	if isPostChannel(ch) {
+		return nil, bridgev2.WrapErrorInStatus(errNotInPost).
+			WithStatus(event.MessageStatusFail).
+			WithErrorReason(event.MessageStatusUnsupported).
+			WithIsCertain(true).
+			WithMessage("Reply in a post's thread. New posts can only be started from Discord.")
+	}
 
 	// Perform any required screening before making any requests to Discord at
 	// all (message conversion does).
@@ -186,6 +198,7 @@ var (
 	errCannotDMStranger          = errors.New("can't direct message a stranger")
 	errPendingMessageRequest     = errors.New("message request hasn't been accepted")
 	errMessageRequestNotAccepted = errors.New("failed to accept message request")
+	errNotInPost                 = errors.New("messages in forum channels must be in a post")
 )
 
 func (d *DiscordClient) screenOutgoingMessage(ctx context.Context, destCh *discordgo.Channel) error {
@@ -315,8 +328,8 @@ func (d *DiscordClient) HandleMatrixEdit(ctx context.Context, msg *bridgev2.Matr
 	parentChannelID := discordid.ParseChannelPortalID(msg.Portal.ID)
 	channelID := parentChannelID
 	threadChannelID := ""
-	if msg.EditTarget != nil && msg.EditTarget.ThreadRoot != "" {
-		thread, err := d.getThreadByRootMessageID(ctx, discordid.ParseMessageID(msg.EditTarget.ThreadRoot))
+	if rootID := d.targetThreadRootID(ctx, parentChannelID, msg.EditTarget); rootID != "" {
+		thread, err := d.getThreadByRootMessageID(ctx, rootID)
 		if err != nil {
 			return fmt.Errorf("failed to resolve target thread for message edit: %w", err)
 		} else if thread != nil {
@@ -381,8 +394,8 @@ func (d *DiscordClient) HandleMatrixReaction(ctx context.Context, reaction *brid
 	parentChannelID := discordid.ParseChannelPortalID(portal.ID)
 	channelID := parentChannelID
 	threadChannelID := ""
-	if reaction.TargetMessage != nil && reaction.TargetMessage.ThreadRoot != "" {
-		thread, err := d.getThreadByRootMessageID(ctx, discordid.ParseMessageID(reaction.TargetMessage.ThreadRoot))
+	if rootID := d.targetThreadRootID(ctx, parentChannelID, reaction.TargetMessage); rootID != "" {
+		thread, err := d.getThreadByRootMessageID(ctx, rootID)
 		if err != nil {
 			return nil, err
 		} else if thread != nil {
@@ -425,8 +438,8 @@ func (d *DiscordClient) HandleMatrixReactionRemove(ctx context.Context, removal 
 	if err != nil {
 		return err
 	}
-	if targetMessage != nil && targetMessage.ThreadRoot != "" {
-		thread, err := d.getThreadByRootMessageID(ctx, discordid.ParseMessageID(targetMessage.ThreadRoot))
+	if rootID := d.targetThreadRootID(ctx, parentChannelID, targetMessage); rootID != "" {
+		thread, err := d.getThreadByRootMessageID(ctx, rootID)
 		if err != nil {
 			return err
 		} else if thread != nil {
@@ -458,8 +471,8 @@ func (d *DiscordClient) HandleMatrixMessageRemove(ctx context.Context, removal *
 	parentChannelID := discordid.ParseChannelPortalID(removal.Portal.ID)
 	channelID := parentChannelID
 	threadChannelID := ""
-	if removal.TargetMessage != nil && removal.TargetMessage.ThreadRoot != "" {
-		thread, err := d.getThreadByRootMessageID(ctx, discordid.ParseMessageID(removal.TargetMessage.ThreadRoot))
+	if rootID := d.targetThreadRootID(ctx, parentChannelID, removal.TargetMessage); rootID != "" {
+		thread, err := d.getThreadByRootMessageID(ctx, rootID)
 		if err != nil {
 			return err
 		} else if thread != nil {
@@ -747,5 +760,108 @@ func (d *DiscordClient) HandleMatrixBlockUser(ctx context.Context, msg *bridgev2
 		}
 		err = d.Session.RelationshipDelete(*recipient)
 	}
+	return d.tryWrappingError(ctx, err)
+}
+
+func (d *DiscordClient) HandleMarkedUnread(ctx context.Context, msg *bridgev2.MatrixMarkedUnread) error {
+	if !d.IsLoggedIn() {
+		return bridgev2.ErrNotLoggedIn
+	}
+	latest, prev, err := d.lastTopLevelMessages(ctx, msg.Portal.PortalKey)
+	if err != nil {
+		return err
+	} else if latest == nil {
+		zerolog.Ctx(ctx).Debug().Msg("No top-level message found in the newest parts, not changing Discord read state")
+		return nil
+	}
+	channelID := discordid.ParseChannelPortalID(msg.Portal.ID)
+	referer := makeDiscordReferer(msg.Portal.Metadata.(*discordid.PortalMetadata).GuildID, channelID, "")
+	if !msg.Content.Unread {
+		_, err = d.Session.ChannelMessageAckNoToken(channelID, discordid.ParseMessageID(latest.ID), referer)
+		return d.tryWrappingError(ctx, err)
+	}
+	var readUpTo string
+	if prev != nil {
+		readUpTo = discordid.ParseMessageID(prev.ID)
+	} else {
+		latestID, err := strconv.ParseUint(discordid.ParseMessageID(latest.ID), 10, 64)
+		if err != nil {
+			return err
+		}
+		readUpTo = strconv.FormatUint(latestID-1, 10)
+	}
+	mentionCount := d.unreadMentionCount(ctx, channelID, msg.Portal.Metadata.(*discordid.PortalMetadata).GuildID, readUpTo, referer)
+	return d.tryWrappingError(ctx, d.Session.ChannelMessageAckManual(channelID, readUpTo, mentionCount, referer))
+}
+
+func (d *DiscordClient) unreadMentionCount(ctx context.Context, channelID, guildID, afterID string, referer discordgo.RequestOption) int {
+	msgs, err := d.Session.ChannelMessages(channelID, 100, "", afterID, "", referer, discordgo.WithContext(ctx))
+	if err != nil {
+		zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to fetch unread messages to count mentions")
+		return 0
+	}
+	selfID := d.Session.State.User.ID
+	var suppressEveryone, suppressRoles bool
+	if settings := d.guildSettingsForGuildID(guildID); settings != nil {
+		suppressEveryone = settings.SuppressEveryone
+		suppressRoles = settings.SuppressRoles
+	}
+	var roles []string
+	if guildID != "" {
+		if member, err := d.Session.State.Member(guildID, selfID); err == nil {
+			roles = member.Roles
+		}
+	}
+	countAll := guildID == "" && !d.channelMutedUntil(guildID, "", channelID).After(time.Now())
+	count := 0
+	for _, m := range msgs {
+		if m.Author == nil || m.Author.ID == selfID {
+			continue
+		} else if rel := d.relationshipWithUserID(m.Author.ID); rel != nil && rel.Type == discordgo.RelationshipBlocked {
+			continue
+		}
+		if countAll || (m.MentionEveryone && !suppressEveryone) ||
+			slices.ContainsFunc(m.Mentions, func(u *discordgo.User) bool { return u != nil && u.ID == selfID }) ||
+			(!suppressRoles && slices.ContainsFunc(m.MentionRoles, func(role string) bool { return slices.Contains(roles, role) })) {
+			count++
+		}
+	}
+	return count
+}
+
+func (d *DiscordClient) lastTopLevelMessages(ctx context.Context, portalKey networkid.PortalKey) (latest, prev *database.Message, err error) {
+	before := time.Now()
+	for range 100 {
+		var part *database.Message
+		part, err = d.connector.Bridge.DB.Message.GetLastNonFakePartAtOrBeforeTime(ctx, portalKey, before)
+		if err != nil || part == nil {
+			return
+		}
+		before = part.Timestamp.Add(-time.Nanosecond)
+		if part.ThreadRoot != "" {
+			continue
+		} else if latest == nil {
+			latest = part
+		} else {
+			prev = part
+			return
+		}
+	}
+	return
+}
+
+func (d *DiscordClient) HandleMatrixDeleteChat(ctx context.Context, msg *bridgev2.MatrixDeleteChat) error {
+	if !d.IsLoggedIn() {
+		return bridgev2.ErrNotLoggedIn
+	}
+	if msg.Content.DeleteForEveryone {
+		return bridgev2.WrapErrorInStatus(errors.New("deleting chats for everyone is not supported on Discord")).WithIsCertain(true).WithErrorAsMessage().WithErrorReason(event.MessageStatusUnsupported).WithStatus(event.MessageStatusFail)
+	}
+	channelID := discordid.ParseChannelPortalID(msg.Portal.ID)
+	ch := d.channelWithID(ctx, channelID)
+	if ch == nil || (ch.Type != discordgo.ChannelTypeDM && ch.Type != discordgo.ChannelTypeGroupDM) {
+		return bridgev2.WrapErrorInStatus(errors.New("only direct messages and group DMs can be deleted")).WithIsCertain(true).WithErrorAsMessage().WithErrorReason(event.MessageStatusUnsupported).WithStatus(event.MessageStatusFail)
+	}
+	_, err := d.Session.ChannelDelete(channelID, makeDiscordReferer("", channelID, ""), discordgo.WithQueryParam("silent", "false"))
 	return d.tryWrappingError(ctx, err)
 }

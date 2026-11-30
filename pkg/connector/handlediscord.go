@@ -22,6 +22,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/bwmarrin/discordgo"
@@ -92,6 +93,16 @@ func (m *DiscordMessage) ConvertEdit(
 		return nil, fmt.Errorf("%w (poll messages can't be edited)", bridgev2.ErrIgnoringRemoteEvent)
 	}
 
+	newMeta := discordid.NewMessageMetadata(m.Data)
+	var lastEditTS time.Time
+	for _, part := range existingParts {
+		meta, _ := part.Metadata.(*discordid.MessageMetadata)
+		if meta != nil && meta.EditedTimestamp.After(lastEditTS) {
+			lastEditTS = meta.EditedTimestamp
+		}
+	}
+	hideEdited := !newMeta.EditedTimestamp.After(lastEditTS)
+
 	// FIXME(skip): This will always reupload attachments, super wasteful.
 	newlyConverted := m.Client.connector.MsgConv.ToMatrix(
 		ctx,
@@ -110,7 +121,11 @@ func (m *DiscordMessage) ConvertEdit(
 	// without using stable identifiers, so we don't cause churn on previously
 	// bridged messages that are edited.
 	if isLegacyNumericParts(existingParts) {
-		return legacyConvertEdit(ctx, newlyConverted, existingParts)
+		edit, err := legacyConvertEdit(ctx, newlyConverted, existingParts)
+		if edit != nil && hideEdited {
+			hideEditedParts(edit)
+		}
+		return edit, err
 	}
 
 	beforePartsByID := make(map[networkid.PartID]*database.Message, len(existingParts))
@@ -184,8 +199,20 @@ func (m *DiscordMessage) ConvertEdit(
 			Int("added_part_count", len(addedParts)).
 			Msg("Ignoring parts added in edit")
 	}
+	if hideEdited {
+		hideEditedParts(edit)
+	}
 
 	return edit, nil
+}
+
+func hideEditedParts(edit *bridgev2.ConvertedEdit) {
+	for _, part := range edit.ModifiedParts {
+		if part.TopLevelExtra == nil {
+			part.TopLevelExtra = make(map[string]any)
+		}
+		part.TopLevelExtra["com.beeper.dont_render_edited"] = true
+	}
 }
 
 func (m *DiscordMessage) hasAttachment(partID networkid.PartID) bool {
@@ -291,7 +318,9 @@ func (m *DiscordMessage) GetTransactionID() networkid.TransactionID {
 }
 
 func (m *DiscordMessage) ConvertMessage(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI) (*bridgev2.ConvertedMessage, error) {
-	return m.Client.connector.MsgConv.ToMatrix(ctx, portal, intent, m.Client.UserLogin, m.Client.Session, m.Data, m.ThreadRootID), nil
+	converted := m.Client.connector.MsgConv.ToMatrix(ctx, portal, intent, m.Client.UserLogin, m.Client.Session, m.Data, m.ThreadRootID)
+	converted.MergeCaption()
+	return converted, nil
 }
 
 func (m *DiscordMessage) GetID() networkid.MessageID {
@@ -312,6 +341,10 @@ func (d *DiscordClient) wrapDiscordMessage(ctx context.Context, msg *discordgo.M
 		msg = &discordgo.Message{}
 	}
 
+	threadRootID := route.FromThreadRootMessageID()
+	if threadRootID != nil && discordid.ParseMessageID(*threadRootID) == msg.ID {
+		threadRootID = nil
+	}
 	return DiscordMessage{
 		DiscordEventMeta: &DiscordEventMeta{
 			Type:  typ,
@@ -319,7 +352,7 @@ func (d *DiscordClient) wrapDiscordMessage(ctx context.Context, msg *discordgo.M
 		},
 		Data:         msg,
 		Client:       d,
-		ThreadRootID: route.FromThreadRootMessageID(),
+		ThreadRootID: threadRootID,
 	}
 }
 
@@ -350,7 +383,44 @@ var (
 	_ bridgev2.RemoteEventWithUncertainPortalReceiver = (*DiscordReaction)(nil)
 	_ bridgev2.RemoteReactionRemove                   = (*DiscordReaction)(nil)
 	_ bridgev2.RemoteReactionWithExtraContent         = (*DiscordReaction)(nil)
+	_ bridgev2.RemotePreHandlerWithResult             = (*DiscordReaction)(nil)
 )
+
+func (r *DiscordReaction) PreHandleWithResult(ctx context.Context, portal *bridgev2.Portal) *bridgev2.EventHandlingResult {
+	if r.Type != bridgev2.RemoteEventReactionRemove || r.Reaction.Emoji.ID == "" {
+		return nil
+	}
+	stored, err := portal.Bridge.DB.Reaction.GetAllToMessageBySender(ctx, portal.Receiver, r.GetTargetMessage(), r.GetSender().Sender)
+	if err != nil {
+		result := bridgev2.EventHandlingResultFailed.WithError(err)
+		return &result
+	}
+	for _, reaction := range stored {
+		if reaction.EmojiID == r.EmojiID {
+			return nil
+		}
+	}
+	prefix := strings.TrimSuffix(string(r.EmojiID), r.Reaction.Emoji.Name+":"+r.Reaction.Emoji.ID)
+	if prefix != "" && prefix != "burst:" {
+		return nil
+	}
+	var matched networkid.EmojiID
+	for _, reaction := range stored {
+		key, hasPrefix := strings.CutPrefix(string(reaction.EmojiID), prefix)
+		_, emojiID, hasID := strings.Cut(key, ":")
+		if !hasPrefix || !hasID || emojiID != r.Reaction.Emoji.ID {
+			continue
+		}
+		if matched != "" && matched != reaction.EmojiID {
+			return nil
+		}
+		matched = reaction.EmojiID
+	}
+	if matched != "" {
+		r.EmojiID = matched
+	}
+	return nil
+}
 
 func (r *DiscordReaction) GetReactionEmoji() (string, networkid.EmojiID) {
 	return r.Emoji, r.EmojiID
@@ -744,7 +814,8 @@ func (d *DiscordClient) handlePresenceUpdate(ctx context.Context, evt *discordgo
 
 	// We only care about profile updates, so bail if it's just the
 	// status/activity that changed.
-	if user.Username == "" && user.GlobalName == "" && user.Discriminator == "" && user.Avatar == "" {
+	if user.Username == "" && user.GlobalName == "" && user.Discriminator == "" && user.Avatar == "" &&
+		!evt.UserAvatarPresent && !evt.UserGlobalNamePresent {
 		return
 	}
 
@@ -755,7 +826,7 @@ func (d *DiscordClient) handlePresenceUpdate(ctx context.Context, evt *discordgo
 	ctx = log.WithContext(ctx)
 
 	// Incorporate the user delta into the cache.
-	merged := d.userCache.MergePartialUser(user)
+	merged := d.userCache.MergePresenceUser(evt)
 	if merged == nil {
 		// The user wasn't cached in the first place, so this presence update
 		// is likely irrelevant to us.
@@ -795,7 +866,17 @@ func (d *DiscordClient) handleMessageAck(ctx context.Context, ack *discordgo.Mes
 	}
 	d.readStatesLock.Unlock()
 
-	if bridged {
+	if bridged && ack.Manual {
+		d.UserLogin.Bridge.QueueRemoteEvent(d.UserLogin, &simplevent.MarkUnread{
+			EventMeta: simplevent.EventMeta{
+				Type:              bridgev2.RemoteEventMarkUnread,
+				PortalKey:         route.PortalKey,
+				Sender:            d.selfEventSender(),
+				UncertainReceiver: route.Uncertain,
+			},
+			Unread: true,
+		})
+	} else if bridged {
 		d.UserLogin.Bridge.QueueRemoteEvent(d.UserLogin, &simplevent.Receipt{
 			EventMeta: simplevent.EventMeta{
 				Type:              bridgev2.RemoteEventReadReceipt,
@@ -830,7 +911,35 @@ func (d *DiscordClient) channelIsBridged(ctx context.Context, channelID string) 
 func (d *DiscordClient) handleUserGuildSettingsUpdate(ctx context.Context, evt *discordgo.UserGuildSettingsUpdate) {
 	log := zerolog.Ctx(ctx)
 	log.Debug().Msg("Handling user guild settings update")
+	oldSettings := d.guildSettingsForGuildID(evt.GuildID)
 	d.applySingleGuildSettings(evt.UserGuildSettings)
+
+	for portal := range d.existingPortals(ctx) {
+		if portal.MXID == "" || portal.Metadata.(*discordid.PortalMetadata).GuildID != evt.GuildID {
+			continue
+		}
+		channelID := discordid.ParseChannelPortalID(portal.ID)
+		ch := d.channelWithID(ctx, channelID)
+		if ch == nil {
+			continue
+		}
+		mutedUntil := d.mutedUntilWithSettings(evt.UserGuildSettings, ch.ParentID, ch.ID)
+		if mutedUntil.Equal(d.mutedUntilWithSettings(oldSettings, ch.ParentID, ch.ID)) {
+			continue
+		}
+		d.UserLogin.QueueRemoteEvent(&simplevent.ChatInfoChange{
+			EventMeta: simplevent.EventMeta{
+				Type:      bridgev2.RemoteEventChatInfoChange,
+				PortalKey: portal.PortalKey,
+				Timestamp: time.Now(),
+			},
+			ChatInfoChange: &bridgev2.ChatInfoChange{
+				ChatInfo: &bridgev2.ChatInfo{
+					UserLocal: &bridgev2.UserLocalPortalInfo{MutedUntil: &mutedUntil},
+				},
+			},
+		})
+	}
 }
 
 func messageCtx(ctx context.Context, msg *discordgo.Message) (context.Context, *zerolog.Logger) {
@@ -878,6 +987,9 @@ func (d *DiscordClient) handleDiscordStateEvent(rawEvt any) {
 		d.gatewayReady.Store(true)
 		readiedBefore := d.seenReady.Swap(true)
 
+		if evt.AuthToken != "" {
+			d.saveRefreshedToken(ctx, evt.AuthToken)
+		}
 		d.applyReadyPayload(ctx, evt)
 		// A READY after the first one means the gateway handed us a fresh
 		// session instead of resuming (our resume was refused or the session
@@ -1205,6 +1317,7 @@ func (d *DiscordClient) handleDiscordEvent(rawEvt any) {
 			log.Err(err).Msg("Failed to persist thread info from message create")
 		}
 		d.userCache.UpdateWithMessage(evt.Message)
+		d.queueMissingPostStarter(ctx, evt.Message, route)
 
 		wrappedEvt := d.wrapDiscordMessage(ctx, evt.Message, route, bridgev2.RemoteEventMessage)
 		d.UserLogin.Bridge.QueueRemoteEvent(d.UserLogin, &wrappedEvt)
@@ -1256,7 +1369,19 @@ func (d *DiscordClient) handleDiscordEvent(rawEvt any) {
 
 		wrappedEvt := d.wrapDiscordMessage(ctx, evt.Message, route, bridgev2.RemoteEventMessageRemove)
 		d.UserLogin.Bridge.QueueRemoteEvent(d.UserLogin, &wrappedEvt)
-	// TODO *discordgo.MessageDeleteBulk
+	case *discordgo.MessageDeleteBulk:
+		bridged, route := d.channelIsBridged(ctx, evt.ChannelID)
+		if !bridged {
+			return
+		}
+		for _, messageID := range evt.Messages {
+			wrappedEvt := d.wrapDiscordMessage(ctx, &discordgo.Message{
+				ID:        messageID,
+				ChannelID: evt.ChannelID,
+				GuildID:   evt.GuildID,
+			}, route, bridgev2.RemoteEventMessageRemove)
+			d.UserLogin.Bridge.QueueRemoteEvent(d.UserLogin, &wrappedEvt)
+		}
 	case *discordgo.MessageReactionAdd:
 		bridged, route := d.channelIsBridged(ctx, evt.ChannelID)
 		if !bridged {
@@ -1292,8 +1417,16 @@ func (d *DiscordClient) handleDiscordEvent(rawEvt any) {
 				d.UserLogin.Bridge.QueueRemoteEvent(d.UserLogin, wrappedEvt)
 			}
 		}
-	// TODO case *discordgo.MessageReactionRemoveAll:
-	// TODO case *discordgo.MessageReactionRemoveEmoji: (needs impl. in discordgo)
+	case *discordgo.MessageReactionRemoveAll:
+		bridged, route := d.channelIsBridged(ctx, evt.ChannelID)
+		if bridged {
+			d.queueReactionClear(ctx, evt.MessageReaction, false, route)
+		}
+	case *discordgo.MessageReactionRemoveEmoji:
+		bridged, route := d.channelIsBridged(ctx, evt.ChannelID)
+		if bridged {
+			d.queueReactionClear(ctx, evt.MessageReaction, true, route)
+		}
 	case *discordgo.MessageReactionRemove:
 		bridged, route := d.channelIsBridged(ctx, evt.ChannelID)
 		if !bridged {
@@ -1330,5 +1463,38 @@ func (d *DiscordClient) handleDiscordEvent(rawEvt any) {
 			return
 		}
 		d.queueGuildDeletion(ctx, evt.ID)
+	}
+}
+
+func (d *DiscordClient) queueReactionClear(ctx context.Context, reaction *discordgo.MessageReaction, onlyThisEmoji bool, route *router.Route) {
+	log := zerolog.Ctx(ctx).With().Str("message_id", reaction.MessageID).Bool("only_this_emoji", onlyThisEmoji).Logger()
+	var emojiID networkid.EmojiID
+	if onlyThisEmoji {
+		wrapped, err := d.wrapDiscordReaction(ctx, reaction, route, false)
+		if err != nil || wrapped == nil {
+			log.Err(err).Msg("Failed to convert cleared reaction emoji")
+			return
+		}
+		emojiID = wrapped.EmojiID
+	}
+	reactions, err := d.connector.Bridge.DB.Reaction.GetAllToMessage(ctx, route.PortalKey.Receiver, discordid.MakeMessageID(reaction.MessageID))
+	if err != nil {
+		log.Err(err).Msg("Failed to get reactions to clear")
+		return
+	}
+	for _, existing := range reactions {
+		if onlyThisEmoji && existing.EmojiID != emojiID && existing.EmojiID != superReactionEmojiIDPrefix+emojiID {
+			continue
+		}
+		d.UserLogin.Bridge.QueueRemoteEvent(d.UserLogin, &simplevent.Reaction{
+			EventMeta: simplevent.EventMeta{
+				Type:              bridgev2.RemoteEventReactionRemove,
+				PortalKey:         route.PortalKey,
+				Sender:            d.makeEventSenderWithID(discordid.ParseUserID(existing.SenderID)),
+				UncertainReceiver: route.Uncertain,
+			},
+			TargetMessage: existing.MessageID,
+			EmojiID:       existing.EmojiID,
+		})
 	}
 }

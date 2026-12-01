@@ -39,9 +39,10 @@ import (
 )
 
 var ErrMissingLoginInput = bridgev2.RespError{
-	ErrCode:    "FI.MAU.DISCORD.MISSING_LOGIN_INPUT",
-	Err:        "Missing required login input",
-	StatusCode: http.StatusBadRequest,
+	ErrCode:        "FI.MAU.DISCORD.MISSING_LOGIN_INPUT",
+	Err:            "Missing required login input",
+	StatusCode:     http.StatusBadRequest,
+	LoginErrorKind: mautrix.LoginErrorKindUserInput,
 }
 
 func newClientHTTPClient(rt bridgev2.FingerprintingRoundTripper) (*http.Client, error) {
@@ -51,6 +52,13 @@ func newClientHTTPClient(rt bridgev2.FingerprintingRoundTripper) (*http.Client, 
 		return nil, fmt.Errorf("failed to create cookie jar: %w", err)
 	}
 	return &http.Client{Transport: rt, Jar: jar}, nil
+}
+
+var ErrAccountSuspended = bridgev2.RespError{
+	ErrCode:        "FI.MAU.DISCORD.ACCOUNT_SUSPENDED",
+	Err:            "Discord has suspended this account. Check the account in the Discord app, then try again.",
+	StatusCode:     http.StatusForbidden,
+	LoginErrorKind: mautrix.LoginErrorKindUserAccount,
 }
 
 var ErrClientHTTPFailed = bridgev2.RespError{
@@ -69,6 +77,12 @@ func userVisibleLoginError(ctx context.Context, err error) error {
 		return ErrClientHTTPFailed.WithInternalError(err)
 	}
 
+	var httpErr discordauth.HTTPError
+	if errors.As(err, &httpErr) && httpErr.IsAccountSuspended() {
+		zerolog.Ctx(ctx).Warn().Int("http_status", http.StatusForbidden).Msg("Discord login rejected because the account is suspended")
+		return ErrAccountSuspended
+	}
+
 	var apiErr discordauth.APIError
 	if !errors.As(err, &apiErr) {
 		return userVisibleRESTError(ctx, err)
@@ -80,9 +94,10 @@ func userVisibleLoginError(ctx context.Context, err error) error {
 
 	if apiErr.AnyFieldHasError(discordauth.AccountCompromisedResetPassword) {
 		return bridgev2.RespError{
-			ErrCode:    "FI.MAU.DISCORD.ACCOUNT_COMPROMISED",
-			Err:        "Discord has flagged this account as compromised and requires a password reset. Reset your password on Discord, then try logging in again.",
-			StatusCode: http.StatusForbidden,
+			ErrCode:        "FI.MAU.DISCORD.ACCOUNT_COMPROMISED",
+			Err:            "Discord has flagged this account as compromised and requires a password reset. Reset your password on Discord, then try logging in again.",
+			StatusCode:     http.StatusForbidden,
+			LoginErrorKind: mautrix.LoginErrorKindUserAccount,
 		}
 	}
 
@@ -93,10 +108,28 @@ func userVisibleLoginError(ctx context.Context, err error) error {
 		msg = apiErr.Error()
 	}
 
+	kind := discordAPIErrorKind(apiErr.Code)
+	if apiErr.IsUserInputError() {
+		kind = mautrix.LoginErrorKindUserInput
+	}
 	return bridgev2.RespError{
-		ErrCode:    fmt.Sprintf("FI.MAU.DISCORD.API_%d", apiErr.Code),
-		Err:        msg,
-		StatusCode: http.StatusBadRequest,
+		ErrCode:        fmt.Sprintf("FI.MAU.DISCORD.API_%d", apiErr.Code),
+		Err:            msg,
+		StatusCode:     http.StatusBadRequest,
+		LoginErrorKind: kind,
+	}
+}
+
+func discordAPIErrorKind(code discordauth.ErrCode) mautrix.LoginErrorKind {
+	switch code {
+	case discordauth.AccountScheduledForDeletion, discordauth.AccountDisabled, discordauth.AccountVerificationNeeded:
+		return mautrix.LoginErrorKindUserAccount
+	case discordauth.RateLimited, discordauth.RateLimitedResource, discordauth.CloudflareBlocked:
+		return mautrix.LoginErrorKindRemoteLimit
+	case discordauth.InvalidAuthenticationToken, discordauth.InvalidVerificationCode, discordauth.MFAInvalidCode:
+		return mautrix.LoginErrorKindUserInput
+	default:
+		return ""
 	}
 }
 
@@ -117,30 +150,34 @@ func userVisibleRESTError(ctx context.Context, err error) error {
 	switch restErr.Response.StatusCode {
 	case http.StatusUnauthorized:
 		return bridgev2.RespError{
-			ErrCode:    "FI.MAU.DISCORD.INVALID_TOKEN",
-			Err:        "Discord rejected that token. Please log in again to get a fresh one.",
-			StatusCode: http.StatusUnauthorized,
+			ErrCode:        "FI.MAU.DISCORD.INVALID_TOKEN",
+			Err:            "Discord rejected that token. Please log in again to get a fresh one.",
+			StatusCode:     http.StatusUnauthorized,
+			LoginErrorKind: mautrix.LoginErrorKindUserInput,
 		}
 	case http.StatusForbidden:
 		return bridgev2.RespError{
-			ErrCode:    "FI.MAU.DISCORD.FORBIDDEN",
-			Err:        "Discord refused access to this account. Check the account on Discord, then try again.",
-			StatusCode: http.StatusForbidden,
+			ErrCode:        "FI.MAU.DISCORD.FORBIDDEN",
+			Err:            "Discord refused access to this account. Check the account on Discord, then try again.",
+			StatusCode:     http.StatusForbidden,
+			LoginErrorKind: mautrix.LoginErrorKindUserAccount,
 		}
 	case http.StatusTooManyRequests:
 		return bridgev2.RespError{
-			ErrCode:    "FI.MAU.DISCORD.RATE_LIMITED",
-			Err:        "Discord is rate limiting the sign-in. Please wait a few minutes and try again.",
-			StatusCode: http.StatusBadRequest,
+			ErrCode:        "FI.MAU.DISCORD.RATE_LIMITED",
+			Err:            "Discord is rate limiting the sign-in. Please wait a few minutes and try again.",
+			StatusCode:     http.StatusBadRequest,
+			LoginErrorKind: mautrix.LoginErrorKindRemoteLimit,
 		}
 	}
 
 	// Discord's own message is written for end users, so prefer it when present.
 	if restErr.Message != nil && restErr.Message.Message != "" {
 		return bridgev2.RespError{
-			ErrCode:    fmt.Sprintf("FI.MAU.DISCORD.API_%d", restErr.Message.Code),
-			Err:        restErr.Message.Message,
-			StatusCode: http.StatusBadRequest,
+			ErrCode:        fmt.Sprintf("FI.MAU.DISCORD.API_%d", restErr.Message.Code),
+			Err:            restErr.Message.Message,
+			StatusCode:     http.StatusBadRequest,
+			LoginErrorKind: discordAPIErrorKind(discordauth.ErrCode(restErr.Message.Code)),
 		}
 	}
 	return err
@@ -364,7 +401,9 @@ func (d *DiscordMachineLogin) mfaMethodStep(ctx context.Context, prompt *discord
 		mfaOptions = append(mfaOptions, bridgev2.LoginInputOption{Value: string(mfaBackup), Label: msgFieldMFAMethodOptBackup.Message()})
 	}
 	if len(mfaOptions) == 0 {
-		return nil, fmt.Errorf("no supported MFA methods available (WebAuthn is unimplemented)")
+		zerolog.Ctx(ctx).Warn().Msg("Discord account has no MFA methods other than WebAuthn")
+		return nil, bridgev2.RespError(mautrix.MUnknown.WithMessage("This account only has security key two-factor authentication, which isn't supported yet.")).
+			WithLoginErrorKind(mautrix.LoginErrorKindUnsupported)
 	}
 
 	instructions := msgStepMFAMethodInstructions.Message()
@@ -518,7 +557,8 @@ func captchaStep(ctx context.Context, cap *discordauth.Captcha) (*bridgev2.Login
 	log.Info().Msg("Encountered CAPTCHA challenge")
 
 	if cap.Service != discordauth.CaptchaServiceHCaptcha {
-		return nil, fmt.Errorf("%s captchas are currently unsupported", cap.Service)
+		return nil, bridgev2.RespError(mautrix.MUnknown.WithMessage("Discord requested a %s CAPTCHA, which isn't supported yet", cap.Service)).
+			WithLoginErrorKind(mautrix.LoginErrorKindUnsupported)
 	}
 
 	extractJS, err := captchaExtractionJS(cap)

@@ -263,14 +263,16 @@ func initialCredsStep(instructions l10n.Message) *bridgev2.LoginStep {
 		UserInputParams: &bridgev2.LoginUserInputParams{
 			Fields: []bridgev2.LoginInputDataField{
 				{
-					Type: bridgev2.LoginInputFieldTypeUsername,
-					ID:   InputDataFieldIDUsernameOrPhone,
-					Name: msgFieldUsernameOrPhoneName.Message(),
+					Type:           bridgev2.LoginInputFieldTypeUsername,
+					ID:             InputDataFieldIDUsernameOrPhone,
+					Name:           msgFieldUsernameOrPhoneName.Message(),
+					AutofillDomain: "discord.com",
 				},
 				{
-					Type: bridgev2.LoginInputFieldTypePassword,
-					ID:   InputDataFieldIDPassword,
-					Name: msgFieldPasswordName.Message(),
+					Type:           bridgev2.LoginInputFieldTypePassword,
+					ID:             InputDataFieldIDPassword,
+					Name:           msgFieldPasswordName.Message(),
+					AutofillDomain: "discord.com",
 				},
 			},
 		},
@@ -297,7 +299,7 @@ func emailVerificationStep(retrying bool) *bridgev2.LoginStep {
 					ID:   InputDataFieldIDEmailVerification,
 					Name: msgFieldEmailVerificationName.Message(),
 					Options: []bridgev2.LoginInputOption{
-						{Value: "I’ve verified the login", Label: msgFieldEmailVerificationOptVerified.Message()},
+						{Value: "I clicked Verify Login in the Discord email", Label: msgFieldEmailVerificationOptVerified.Message()},
 					},
 				},
 			},

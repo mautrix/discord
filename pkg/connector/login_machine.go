@@ -24,7 +24,6 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"strings"
-	"time"
 
 	"github.com/bwmarrin/discordgo"
 	"github.com/google/uuid"
@@ -165,8 +164,6 @@ const InputDataFieldIDMFATOTPCode = "mfa_totp_code"
 const InputDataFieldIDEmailVerification = "email_verification"
 const InputDataFieldIDSMSCode = "sms_code" // IP verification via SMS code
 
-const emailVerificationMinWait = 10 * time.Second
-
 type mfaOption string
 
 const (
@@ -179,9 +176,8 @@ type DiscordMachineLogin struct {
 	*DiscordGenericLogin
 	Machine *discordauth.AuthMachine
 
-	personality             discordauth.Personality
-	mfaChallenge            *discordauth.LoginMFARequired
-	emailVerificationPrompt time.Time
+	personality  discordauth.Personality
+	mfaChallenge *discordauth.LoginMFARequired
 }
 
 var _ bridgev2.LoginProcessWithParams = (*DiscordMachineLogin)(nil)
@@ -283,10 +279,15 @@ func initialCredsStep(instructions l10n.Message) *bridgev2.LoginStep {
 	}
 }
 
-func emailVerificationStep(instructions l10n.Message) *bridgev2.LoginStep {
+func emailVerificationStep(retrying bool) *bridgev2.LoginStep {
 	// Forcing a dummy input like this isn't ideal by any means, but
 	// chat-command login and Beeper iOS cannot handle a user_input step with
 	// no inputs.
+	instructions := msgStepEmailVerificationInstructions.Message()
+	if retrying {
+		instructions = msgStepEmailVerificationRetryInstructions.Message()
+	}
+
 	return &bridgev2.LoginStep{
 		Type:         bridgev2.LoginStepTypeUserInput,
 		StepID:       LoginStepIDMachineEmailVerification,
@@ -600,12 +601,6 @@ func (d *DiscordMachineLogin) SubmitUserInput(ctx context.Context, input map[str
 		return d.answer(ctx, &discordauth.Answer{SMSCode: strings.TrimSpace(code)})
 	}
 	if _, ok := input[InputDataFieldIDEmailVerification]; ok {
-		if elapsed := time.Since(d.emailVerificationPrompt); elapsed < emailVerificationMinWait {
-			zerolog.Ctx(ctx).Info().
-				Dur("elapsed", elapsed).
-				Msg("Email verification submitted too soon, prompting again")
-			return emailVerificationStep(msgStepEmailVerificationEarlyInstructions.Message()), nil
-		}
 		return d.answer(ctx, &discordauth.Answer{})
 	}
 
@@ -680,12 +675,7 @@ func (d *DiscordMachineLogin) stepForPrompt(ctx context.Context, prompt *discord
 		log.Info().
 			Bool("retrying", prompt.EmailVerifyPrompt.Retrying).
 			Msg("Prompting user to verify the IP address via email")
-		d.emailVerificationPrompt = time.Now()
-		instructions := msgStepEmailVerificationInstructions.Message()
-		if prompt.EmailVerifyPrompt.Retrying {
-			instructions = msgStepEmailVerificationRetryInstructions.Message()
-		}
-		return emailVerificationStep(instructions), nil
+		return emailVerificationStep(prompt.EmailVerifyPrompt.Retrying), nil
 	case prompt.PhoneVerifyPrompt != nil:
 		log.Info().Msg("Prompting user to verify the IP address via SMS")
 		instructions := msgStepSMSVerificationInstructions.Message()

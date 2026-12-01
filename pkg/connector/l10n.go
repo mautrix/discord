@@ -36,7 +36,6 @@ var (
 	msgStepCredsInvalidInstructions           = L.Define("login.step.creds.invalid.instructions", "Invalid email/phone number or password.")
 	msgStepEmailVerificationInstructions      = L.Define("login.step.email_verification.instructions", "Check your email from Discord. Your login was correct, but Discord detected Beeper as a new login location. Tap Verify Login in that email, then come back and choose the option below.")
 	msgStepEmailVerificationRetryInstructions = L.Define("login.step.email_verification.retry.instructions", "Discord hasn’t confirmed this login yet. Open the newest email from Discord and tap Verify Login, then choose the option below to continue.")
-	msgStepEmailVerificationEarlyInstructions = L.Define("login.step.email_verification.early.instructions", "Open the email from Discord and tap Verify Login first, then choose the option below to continue.")
 	msgStepSMSVerificationInstructions        = L.Define("login.step.sms_verification.instructions", "Your login was correct, but Discord detected Beeper as a new login location. Enter the code Discord just texted you.")
 	msgStepSMSVerificationRetryInstructions   = L.Define("login.step.sms_verification.retry.instructions", "That code didn’t work. Check your information and try again.")
 	msgStepMFAMethodInstructions              = L.Define("login.step.mfa.method.instructions", "How do you want to verify it’s you?")

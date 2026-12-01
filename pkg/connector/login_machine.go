@@ -283,15 +283,10 @@ func initialCredsStep(instructions l10n.Message) *bridgev2.LoginStep {
 	}
 }
 
-func emailVerificationStep(retrying bool) *bridgev2.LoginStep {
+func emailVerificationStep(instructions l10n.Message) *bridgev2.LoginStep {
 	// Forcing a dummy input like this isn't ideal by any means, but
 	// chat-command login and Beeper iOS cannot handle a user_input step with
 	// no inputs.
-	instructions := msgStepEmailVerificationInstructions.Message()
-	if retrying {
-		instructions = msgStepEmailVerificationRetryInstructions.Message()
-	}
-
 	return &bridgev2.LoginStep{
 		Type:         bridgev2.LoginStepTypeUserInput,
 		StepID:       LoginStepIDMachineEmailVerification,
@@ -609,7 +604,7 @@ func (d *DiscordMachineLogin) SubmitUserInput(ctx context.Context, input map[str
 			zerolog.Ctx(ctx).Info().
 				Dur("elapsed", elapsed).
 				Msg("Email verification submitted too soon, prompting again")
-			return emailVerificationStep(true), nil
+			return emailVerificationStep(msgStepEmailVerificationEarlyInstructions.Message()), nil
 		}
 		return d.answer(ctx, &discordauth.Answer{})
 	}
@@ -686,7 +681,11 @@ func (d *DiscordMachineLogin) stepForPrompt(ctx context.Context, prompt *discord
 			Bool("retrying", prompt.EmailVerifyPrompt.Retrying).
 			Msg("Prompting user to verify the IP address via email")
 		d.emailVerificationPrompt = time.Now()
-		return emailVerificationStep(prompt.EmailVerifyPrompt.Retrying), nil
+		instructions := msgStepEmailVerificationInstructions.Message()
+		if prompt.EmailVerifyPrompt.Retrying {
+			instructions = msgStepEmailVerificationRetryInstructions.Message()
+		}
+		return emailVerificationStep(instructions), nil
 	case prompt.PhoneVerifyPrompt != nil:
 		log.Info().Msg("Prompting user to verify the IP address via SMS")
 		instructions := msgStepSMSVerificationInstructions.Message()

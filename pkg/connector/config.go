@@ -62,6 +62,8 @@ type Config struct {
 	ProxyLoginMachine    bool `yaml:"proxy_login_machine"`
 	ProxyLoginRemoteAuth bool `yaml:"proxy_login_remoteauth"`
 
+	ClientHTTPLoginMachine bool `yaml:"client_http_login_machine"`
+
 	// ProxyMedia controls whether avatar, icon, and attachment downloads also
 	// go through the proxy. The gateway websocket and REST API always use it.
 	ProxyMedia       bool `yaml:"proxy_media"`
@@ -170,6 +172,7 @@ func upgradeConfig(helper up.Helper) {
 	helper.Copy(up.Bool, "proxy_direct_media")
 	helper.Copy(up.Bool, "proxy_login_machine")
 	helper.Copy(up.Bool, "proxy_login_remoteauth")
+	helper.Copy(up.Bool, "client_http_login_machine")
 	helper.Copy(up.Bool, "report_scrubbed_account_standing")
 }
 

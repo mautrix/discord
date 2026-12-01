@@ -549,8 +549,15 @@ func (d *DiscordMachineLogin) Start(ctx context.Context) (*bridgev2.LoginStep, e
 }
 
 func (d *DiscordMachineLogin) StartWithParams(ctx context.Context, params bridgev2.LoginStartParams) (*bridgev2.LoginStep, error) {
-	zerolog.Ctx(ctx).Debug().Bool("client_http", params.HTTP != nil).Msg("Starting Discord machine login")
-	httpClient, err := d.httpClient(ctx, params.HTTP)
+	clientHTTP := params.HTTP
+	if !d.connector.Config.ClientHTTPLoginMachine {
+		clientHTTP = nil
+	}
+	zerolog.Ctx(ctx).Debug().
+		Bool("client_http", clientHTTP != nil).
+		Bool("client_http_offered", params.HTTP != nil).
+		Msg("Starting Discord machine login")
+	httpClient, err := d.httpClient(ctx, clientHTTP)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create http client: %w", err)
 	}

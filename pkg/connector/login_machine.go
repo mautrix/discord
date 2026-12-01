@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"strings"
+	"time"
 
 	"github.com/bwmarrin/discordgo"
 	"github.com/google/uuid"
@@ -164,6 +165,8 @@ const InputDataFieldIDMFATOTPCode = "mfa_totp_code"
 const InputDataFieldIDEmailVerification = "email_verification"
 const InputDataFieldIDSMSCode = "sms_code" // IP verification via SMS code
 
+const emailVerificationMinWait = 10 * time.Second
+
 type mfaOption string
 
 const (
@@ -176,8 +179,9 @@ type DiscordMachineLogin struct {
 	*DiscordGenericLogin
 	Machine *discordauth.AuthMachine
 
-	personality  discordauth.Personality
-	mfaChallenge *discordauth.LoginMFARequired
+	personality             discordauth.Personality
+	mfaChallenge            *discordauth.LoginMFARequired
+	emailVerificationPrompt time.Time
 }
 
 var _ bridgev2.LoginProcessWithParams = (*DiscordMachineLogin)(nil)
@@ -263,14 +267,16 @@ func initialCredsStep(instructions l10n.Message) *bridgev2.LoginStep {
 		UserInputParams: &bridgev2.LoginUserInputParams{
 			Fields: []bridgev2.LoginInputDataField{
 				{
-					Type: bridgev2.LoginInputFieldTypeUsername,
-					ID:   InputDataFieldIDUsernameOrPhone,
-					Name: msgFieldUsernameOrPhoneName.Message(),
+					Type:           bridgev2.LoginInputFieldTypeUsername,
+					ID:             InputDataFieldIDUsernameOrPhone,
+					Name:           msgFieldUsernameOrPhoneName.Message(),
+					AutofillDomain: "discord.com",
 				},
 				{
-					Type: bridgev2.LoginInputFieldTypePassword,
-					ID:   InputDataFieldIDPassword,
-					Name: msgFieldPasswordName.Message(),
+					Type:           bridgev2.LoginInputFieldTypePassword,
+					ID:             InputDataFieldIDPassword,
+					Name:           msgFieldPasswordName.Message(),
+					AutofillDomain: "discord.com",
 				},
 			},
 		},
@@ -297,7 +303,7 @@ func emailVerificationStep(retrying bool) *bridgev2.LoginStep {
 					ID:   InputDataFieldIDEmailVerification,
 					Name: msgFieldEmailVerificationName.Message(),
 					Options: []bridgev2.LoginInputOption{
-						{Value: "I’ve verified the login", Label: msgFieldEmailVerificationOptVerified.Message()},
+						{Value: "I clicked Verify Login in the Discord email", Label: msgFieldEmailVerificationOptVerified.Message()},
 					},
 				},
 			},
@@ -599,6 +605,12 @@ func (d *DiscordMachineLogin) SubmitUserInput(ctx context.Context, input map[str
 		return d.answer(ctx, &discordauth.Answer{SMSCode: strings.TrimSpace(code)})
 	}
 	if _, ok := input[InputDataFieldIDEmailVerification]; ok {
+		if elapsed := time.Since(d.emailVerificationPrompt); elapsed < emailVerificationMinWait {
+			zerolog.Ctx(ctx).Info().
+				Dur("elapsed", elapsed).
+				Msg("Email verification submitted too soon, prompting again")
+			return emailVerificationStep(true), nil
+		}
 		return d.answer(ctx, &discordauth.Answer{})
 	}
 
@@ -673,6 +685,7 @@ func (d *DiscordMachineLogin) stepForPrompt(ctx context.Context, prompt *discord
 		log.Info().
 			Bool("retrying", prompt.EmailVerifyPrompt.Retrying).
 			Msg("Prompting user to verify the IP address via email")
+		d.emailVerificationPrompt = time.Now()
 		return emailVerificationStep(prompt.EmailVerifyPrompt.Retrying), nil
 	case prompt.PhoneVerifyPrompt != nil:
 		log.Info().Msg("Prompting user to verify the IP address via SMS")

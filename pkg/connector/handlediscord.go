@@ -625,9 +625,12 @@ func (d *DiscordClient) handleChannelUpdate(ctx context.Context, upd *discordgo.
 		}
 		return nil
 	}
-	if upd.GuildID != "" && upd.Type != discordgo.ChannelTypeGuildCategory && !d.canSeeGuildChannel(ctx, upd.Channel) {
-		log.Debug().Msg("Ignoring update for guild channel that is no longer visible")
-		return nil
+	if upd.GuildID != "" && upd.Type != discordgo.ChannelTypeGuildCategory {
+		perms, err := d.Session.State.UserChannelPermissions(d.Session.State.User.ID, upd.ID)
+		if err == nil && perms&discordgo.PermissionViewChannel == 0 {
+			log.Debug().Msg("Ignoring update for guild channel that is no longer visible")
+			return nil
+		}
 	}
 
 	ts := time.Now()

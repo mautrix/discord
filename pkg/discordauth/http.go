@@ -17,6 +17,7 @@
 package discordauth
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 )
@@ -44,4 +45,14 @@ func (err HTTPError) Error() string {
 	}
 
 	return fmt.Sprintf("Discord replied with HTTP %d", err.resp.StatusCode)
+}
+
+func (err HTTPError) IsAccountSuspended() bool {
+	if err.resp == nil || err.resp.StatusCode != http.StatusForbidden {
+		return false
+	}
+	var body struct {
+		SuspendedUserToken string `json:"suspended_user_token"`
+	}
+	return json.Unmarshal(err.body, &body) == nil && body.SuspendedUserToken != ""
 }

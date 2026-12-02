@@ -34,15 +34,17 @@ import (
 const LoginFlowIDRemoteAuth = "qr"
 
 var ErrQRLoginCancelled = bridgev2.RespError{
-	ErrCode:    "FI.MAU.DISCORD.QR_LOGIN_CANCELLED",
-	Err:        "The login was cancelled in the Discord app. Scan a new QR code to try again.",
-	StatusCode: http.StatusBadRequest,
+	ErrCode:        "FI.MAU.DISCORD.QR_LOGIN_CANCELLED",
+	Err:            "The login was cancelled in the Discord app. Scan a new QR code to try again.",
+	StatusCode:     http.StatusBadRequest,
+	LoginErrorKind: mautrix.LoginErrorKindAbandoned,
 }
 
 var ErrQRLoginEnded = bridgev2.RespError{
-	ErrCode:    "FI.MAU.DISCORD.QR_LOGIN_ENDED",
-	Err:        "Discord ended the QR login before it was approved. Scan a new QR code to try again.",
-	StatusCode: http.StatusBadRequest,
+	ErrCode:        "FI.MAU.DISCORD.QR_LOGIN_ENDED",
+	Err:            "Discord ended the QR login before it was approved. Scan a new QR code to try again.",
+	StatusCode:     http.StatusBadRequest,
+	LoginErrorKind: mautrix.LoginErrorKindAbandoned,
 }
 
 type DiscordRemoteAuthLogin struct {

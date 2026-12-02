@@ -38,6 +38,7 @@ import (
 	"maunium.net/go/mautrix/event"
 
 	"go.mau.fi/mautrix-discord/pkg/discordid"
+	"go.mau.fi/mautrix-discord/pkg/msgconv"
 	"go.mau.fi/mautrix-discord/pkg/router"
 )
 
@@ -98,8 +99,15 @@ func (m *DiscordMessage) ConvertEdit(
 		}
 	}
 	hideEdited := !newMeta.EditedTimestamp.After(lastEditTS)
+	legacy := isLegacyNumericParts(existingParts)
+	if legacy && (m.Data.Type == discordgo.MessageTypeDefault || m.Data.Type == discordgo.MessageTypeReply) &&
+		m.Data.Content == "" && len(m.Data.Embeds) == 0 && len(m.Data.Components) == 0 &&
+		len(m.Data.MessageSnapshots) == 0 && m.Data.Thread == nil && m.Data.Poll == nil &&
+		m.Data.Flags&discordgo.MessageFlagsLoading == 0 && len(existingParts) != len(m.Data.Attachments)+len(m.Data.StickerItems) {
+		return nil, fmt.Errorf("%w (legacy message part count changed)", bridgev2.ErrIgnoringRemoteEvent)
+	}
+	metadataUpdates := m.loadExistingMedia(ctx, portal, intent, existingParts)
 
-	// FIXME(skip): This will always reupload attachments, super wasteful.
 	newlyConverted := m.Client.connector.MsgConv.ToMatrix(
 		ctx,
 		portal,
@@ -108,6 +116,7 @@ func (m *DiscordMessage) ConvertEdit(
 		m.Client.Session,
 		m.Data,
 		m.ThreadRootID,
+		existingParts...,
 	)
 	if len(newlyConverted.Parts) == 0 {
 		return nil, fmt.Errorf("%w (edit converted to no parts)", bridgev2.ErrIgnoringRemoteEvent)
@@ -116,8 +125,11 @@ func (m *DiscordMessage) ConvertEdit(
 	// Detect the legacy scheme of naively assigning incrementing part IDs
 	// without using stable identifiers, so we don't cause churn on previously
 	// bridged messages that are edited.
-	if isLegacyNumericParts(existingParts) {
+	if legacy {
 		edit, err := legacyConvertEdit(ctx, newlyConverted, existingParts)
+		if edit != nil {
+			addMetadataUpdates(edit, metadataUpdates, newMeta)
+		}
 		if edit != nil && hideEdited {
 			hideEditedParts(edit)
 		}
@@ -146,6 +158,7 @@ func (m *DiscordMessage) ConvertEdit(
 	var textPart, firstMediaPart *bridgev2.ConvertedMessagePart
 	var firstMediaDBPart *database.Message
 	var addedParts []*bridgev2.ConvertedMessagePart
+	var mediaEdits []*bridgev2.ConvertedMessagePart
 	for _, part := range newlyConverted.Parts {
 		if part.ID == "" {
 			textPart = part
@@ -154,9 +167,12 @@ func (m *DiscordMessage) ConvertEdit(
 		dbPart, ok := beforePartsByID[part.ID]
 		if !ok {
 			addedParts = append(addedParts, part)
-		} else if firstMediaPart == nil && part.Content.MsgType.IsMedia() {
-			firstMediaPart = part
-			firstMediaDBPart = dbPart
+		} else if part.Content.MsgType.IsMedia() || isUnrecoveredMedia(part) {
+			mediaEdits = append(mediaEdits, part)
+			if firstMediaPart == nil {
+				firstMediaPart = part
+				firstMediaDBPart = dbPart
+			}
 		}
 	}
 
@@ -168,7 +184,8 @@ func (m *DiscordMessage) ConvertEdit(
 	// Discord can't add attachments in edits, so a single new attachment on a
 	// message stored as one text part (e.g. sent from Matrix) is that part.
 	replaceTextPart := hasDBTextPart && len(addedParts) == 1 &&
-		(textPart == nil || (len(existingParts) == 1 && m.hasAttachment(addedParts[0].ID)))
+		(textPart == nil || (len(existingParts) == 1 && msgconv.HasMedia(m.Data, addedParts[0].ID)))
+	var captionedMediaPart *database.Message
 	switch {
 	case replaceTextPart:
 		log.Debug().
@@ -177,11 +194,15 @@ func (m *DiscordMessage) ConvertEdit(
 		edit.DeletedParts = slices.DeleteFunc(edit.DeletedParts, func(part *database.Message) bool {
 			return part == dbTextPart
 		})
-		dbTextPart.PartID = addedParts[0].ID
-		edit.ModifiedParts = append(edit.ModifiedParts, bridgev2.MergeCaption(textPart, addedParts[0]).ToEditPart(dbTextPart))
+		if part := mediaEditPart(bridgev2.MergeCaption(textPart, addedParts[0]), dbTextPart); part != nil {
+			dbTextPart.PartID = addedParts[0].ID
+			edit.ModifiedParts = append(edit.ModifiedParts, part)
+		}
 		addedParts = nil
 	case textPart != nil && hasDBTextPart:
-		edit.ModifiedParts = append(edit.ModifiedParts, textPart.ToEditPart(dbTextPart))
+		if part := textEditPart(textPart, dbTextPart); part != nil {
+			edit.ModifiedParts = append(edit.ModifiedParts, part)
+		}
 	}
 	for len(addedParts) > 0 {
 		idx := slices.IndexFunc(edit.DeletedParts, func(part *database.Message) bool {
@@ -208,12 +229,23 @@ func (m *DiscordMessage) ConvertEdit(
 	switch {
 	case hasDBTextPart:
 	case textPart != nil && firstMediaPart != nil:
+		captionedMediaPart = firstMediaDBPart
 		log.Debug().
 			Str("media_part_id", string(firstMediaPart.ID)).
 			Msg("Adding text to existing media part as caption")
-		edit.ModifiedParts = append(edit.ModifiedParts, bridgev2.MergeCaption(textPart, firstMediaPart).ToEditPart(firstMediaDBPart))
+		if part := mediaEditPart(bridgev2.MergeCaption(textPart, firstMediaPart), firstMediaDBPart); part != nil {
+			edit.ModifiedParts = append(edit.ModifiedParts, part)
+		}
 	case textPart != nil:
 		log.Debug().Msg("Ignoring text part in edit of message without text or media parts")
+	}
+	for _, mediaEdit := range mediaEdits {
+		dbPart := beforePartsByID[mediaEdit.ID]
+		if dbPart != captionedMediaPart {
+			if part := mediaEditPart(mediaEdit, dbPart); part != nil {
+				edit.ModifiedParts = append(edit.ModifiedParts, part)
+			}
+		}
 	}
 	if len(addedParts) > 0 {
 		log.Debug().
@@ -223,8 +255,129 @@ func (m *DiscordMessage) ConvertEdit(
 	if hideEdited {
 		hideEditedParts(edit)
 	}
+	addMetadataUpdates(edit, metadataUpdates, newMeta)
 
 	return edit, nil
+}
+
+func (m *DiscordMessage) loadExistingMedia(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, parts []*database.Message) []*database.Message {
+	var updates []*database.Message
+	legacy := isLegacyNumericParts(parts)
+	for _, part := range parts {
+		meta, _ := part.Metadata.(*discordid.MessageMetadata)
+		if (meta != nil && (meta.Media != nil || meta.Text != nil || meta.NonMedia)) || part.HasFakeMXID() {
+			continue
+		}
+		partID := part.PartID
+		if legacy {
+			partID = ""
+		}
+		if !msgconv.HasMedia(m.Data, partID) {
+			continue
+		}
+		var updated discordid.MessageMetadata
+		if meta != nil {
+			updated = *meta
+		}
+		unavailable := func(err error) {
+			zerolog.Ctx(ctx).Warn().Err(err).Stringer("part_mxid", part.MXID).Msg("Could not recover media reference for edit part")
+			updated.Media = &discordid.MediaMetadata{Unavailable: true}
+			part.Metadata = &updated
+		}
+		evt, err := intent.GetEvent(ctx, portal.MXID, part.MXID)
+		if err != nil {
+			unavailable(err)
+			continue
+		}
+		if latest := evt.Unsigned.Relations.GetLatestEdit(); latest != nil {
+			evt, err = intent.GetEvent(ctx, portal.MXID, latest.ID)
+			if err != nil {
+				unavailable(err)
+				continue
+			}
+		}
+		content := evt.Content.AsMessage()
+		raw := evt.Content.Raw
+		if content.NewContent != nil {
+			content = content.NewContent
+			raw, _ = raw["m.new_content"].(map[string]any)
+		}
+		if !content.MsgType.IsMedia() {
+			if content.MsgType == event.MsgText || content.MsgType == event.MsgNotice || content.MsgType == event.MsgEmote {
+				updated.NonMedia = true
+				updated.Media = nil
+				part.Metadata = &updated
+				updates = append(updates, part)
+			} else {
+				unavailable(fmt.Errorf("existing part has no recoverable media content"))
+			}
+			continue
+		}
+		if content.URL == "" && content.File == nil {
+			unavailable(fmt.Errorf("existing media part has no media reference"))
+			continue
+		}
+		updated.Media = &discordid.MediaMetadata{Content: content, Legacy: true, Spoiler: raw["page.codeberg.everypizza.msc4193.spoiler"] == true}
+		part.Metadata = &updated
+	}
+	return updates
+}
+
+func addMetadataUpdates(edit *bridgev2.ConvertedEdit, updates []*database.Message, meta *discordid.MessageMetadata) {
+	handled := make(map[*database.Message]bool, len(edit.ModifiedParts)+len(edit.DeletedParts))
+	for _, part := range edit.ModifiedParts {
+		handled[part.Part] = true
+	}
+	for _, part := range edit.DeletedParts {
+		handled[part] = true
+	}
+	for _, part := range updates {
+		if !handled[part] {
+			partMeta := part.Metadata.(*discordid.MessageMetadata)
+			partMeta.EditedTimestamp = meta.EditedTimestamp
+			edit.ModifiedParts = append(edit.ModifiedParts, &bridgev2.ConvertedEditPart{Part: part, Type: event.EventMessage, Content: &event.MessageEventContent{MsgType: event.MsgNotice}, DontBridge: true})
+		}
+	}
+}
+
+func isUnrecoveredMedia(part *bridgev2.ConvertedMessagePart) bool {
+	meta, _ := part.DBMetadata.(*discordid.MessageMetadata)
+	return meta != nil && meta.Media != nil && meta.Media.Unavailable
+}
+
+func textEditPart(converted *bridgev2.ConvertedMessagePart, existing *database.Message) *bridgev2.ConvertedEditPart {
+	if meta, ok := existing.Metadata.(*discordid.MessageMetadata); ok && meta.Media != nil && meta.Media.Unavailable {
+		meta.Media = nil
+	}
+	return converted.ToEditPart(existing)
+}
+
+func mediaEditPart(converted *bridgev2.ConvertedMessagePart, existing *database.Message) *bridgev2.ConvertedEditPart {
+	before, _ := existing.Metadata.(*discordid.MessageMetadata)
+	after, _ := converted.DBMetadata.(*discordid.MessageMetadata)
+	if isUnrecoveredMedia(converted) {
+		return nil
+	}
+	if before == nil || before.Media == nil || before.Media.Unavailable || after == nil || after.Media == nil {
+		return converted.ToEditPart(existing)
+	}
+	old, next := before.Media, after.Media
+	unchanged := false
+	if old.Legacy {
+		unchanged = *discordid.NewMediaCaption(old.Content) == *discordid.NewMediaCaption(converted.Content) && old.Content.GetFileName() == converted.Content.GetFileName() && old.Spoiler == next.Spoiler
+	} else {
+		captionsEqual := old.Caption == nil && next.Caption == nil
+		if old.Caption != nil && next.Caption != nil {
+			captionsEqual = *old.Caption == *next.Caption
+		}
+		unchanged = old.SourceID == next.SourceID && old.Filename == next.Filename && old.Description == next.Description && old.Spoiler == next.Spoiler && old.Content.MsgType == next.Content.MsgType && captionsEqual
+	}
+	if unchanged && !old.Legacy && before.EditedTimestamp.Equal(after.EditedTimestamp) {
+		return nil
+	}
+	part := converted.ToEditPart(existing)
+	part.DontBridge = unchanged
+	return part
 }
 
 func hideEditedParts(edit *bridgev2.ConvertedEdit) {
@@ -234,12 +387,6 @@ func hideEditedParts(edit *bridgev2.ConvertedEdit) {
 		}
 		part.TopLevelExtra["com.beeper.dont_render_edited"] = true
 	}
-}
-
-func (m *DiscordMessage) hasAttachment(partID networkid.PartID) bool {
-	return slices.ContainsFunc(m.Data.Attachments, func(att *discordgo.MessageAttachment) bool {
-		return discordid.MakePartID(att.ID) == partID
-	})
 }
 
 // isLegacyNumericParts reports whether the existing parts on a message were
@@ -288,7 +435,15 @@ func legacyConvertEdit(ctx context.Context, converted *bridgev2.ConvertedMessage
 
 	parts := make([]*bridgev2.ConvertedEditPart, 0, len(existing))
 	for pi, part := range converted.Parts {
-		parts = append(parts, part.ToEditPart(existing[pi]))
+		var edit *bridgev2.ConvertedEditPart
+		if part.Content.MsgType.IsMedia() || isUnrecoveredMedia(part) {
+			edit = mediaEditPart(part, existing[pi])
+		} else {
+			edit = textEditPart(part, existing[pi])
+		}
+		if edit != nil {
+			parts = append(parts, edit)
+		}
 	}
 
 	return &bridgev2.ConvertedEdit{

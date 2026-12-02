@@ -17,10 +17,14 @@
 package discordid
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"time"
 
 	"github.com/bwmarrin/discordgo"
 	"maunium.net/go/mautrix/bridgev2/database"
+	"maunium.net/go/mautrix/event"
 )
 
 type PortalMetadata struct {
@@ -60,7 +64,73 @@ func (ulm *UserLoginMetadata) CopyFrom(incoming any) {
 }
 
 type MessageMetadata struct {
-	EditedTimestamp time.Time `json:"edited_timestamp,omitzero"`
+	EditedTimestamp time.Time      `json:"edited_timestamp,omitzero"`
+	Media           *MediaMetadata `json:"media,omitempty"`
+	Text            *MediaCaption  `json:"text,omitempty"`
+	NonMedia        bool           `json:"non_media,omitempty"`
+}
+
+type MediaCaption struct {
+	Body          string       `json:"body"`
+	Format        event.Format `json:"format,omitempty"`
+	FormattedBody string       `json:"formatted_body,omitempty"`
+	PreviewHash   string       `json:"preview_hash,omitempty"`
+}
+
+func NewMediaCaption(content *event.MessageEventContent) *MediaCaption {
+	caption := &MediaCaption{Body: content.Body, Format: content.Format, FormattedBody: content.FormattedBody}
+	if caption.Format == event.FormatHTML && caption.FormattedBody == event.TextToHTML(caption.Body) {
+		caption.Format = ""
+		caption.FormattedBody = ""
+	}
+	if len(content.BeeperLinkPreviews) > 0 {
+		previews := make([]event.BeeperLinkPreview, 0, len(content.BeeperLinkPreviews))
+		for _, preview := range content.BeeperLinkPreviews {
+			if preview != nil {
+				stable := *preview
+				stable.ImageURL = ""
+				stable.ImageEncryption = nil
+				previews = append(previews, stable)
+			}
+		}
+		if data, err := json.Marshal(previews); err == nil {
+			hash := sha256.Sum256(data)
+			caption.PreviewHash = hex.EncodeToString(hash[:])
+		}
+	}
+	return caption
+}
+
+type MediaMetadata struct {
+	SourceID    string                     `json:"source_id"`
+	Filename    string                     `json:"filename"`
+	Description string                     `json:"description,omitempty"`
+	Spoiler     bool                       `json:"spoiler,omitempty"`
+	Caption     *MediaCaption              `json:"caption,omitempty"`
+	Content     *event.MessageEventContent `json:"content"`
+	Legacy      bool                       `json:"-"`
+	Unavailable bool                       `json:"-"`
+}
+
+func (meta *MessageMetadata) CopyFrom(incoming any) {
+	other, ok := incoming.(*MessageMetadata)
+	if !ok || other == nil {
+		return
+	}
+	meta.EditedTimestamp = other.EditedTimestamp
+	if other.Media != nil || other.Text == nil {
+		meta.Media = other.Media
+		meta.Text = nil
+		meta.NonMedia = other.NonMedia
+	}
+	if other.Text != nil {
+		if meta.Media != nil {
+			meta.Media.Caption = other.Text
+		} else {
+			meta.Text = other.Text
+			meta.NonMedia = true
+		}
+	}
 }
 
 func NewMessageMetadata(msg *discordgo.Message) *MessageMetadata {

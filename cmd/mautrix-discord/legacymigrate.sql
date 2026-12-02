@@ -35,7 +35,7 @@ SELECT
 --          WHEN uo.heartbeat_session IS NULL OR uo.heartbeat_session='' THEN json('{}')
 --          ELSE json(uo.heartbeat_session)
 --      END,
---      'bridged_guild_ids', COALESCE((
+--      'bridged_guild_ids', json(COALESCE((
 --          SELECT json_group_object(bg.guild_id, json('true'))
 --          FROM (
 --              SELECT DISTINCT up.discord_id AS guild_id
@@ -43,7 +43,7 @@ SELECT
 --              JOIN guild_old AS g ON g.dcid=up.discord_id
 --              WHERE up.user_mxid=uo.mxid AND up.type='guild' AND g.bridging_mode > 0
 --          ) AS bg
---      ), json('{}'))
+--      ), '{}'))
 --  )
 FROM user_old AS uo
 WHERE uo.dcid IS NOT NULL AND uo.dcid <> '';

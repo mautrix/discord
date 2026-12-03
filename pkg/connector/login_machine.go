@@ -213,6 +213,7 @@ type DiscordMachineLogin struct {
 	*DiscordGenericLogin
 	Machine *discordauth.AuthMachine
 
+	clientHTTP   bridgev2.FingerprintingRoundTripper
 	personality  discordauth.Personality
 	mfaChallenge *discordauth.LoginMFARequired
 }
@@ -592,28 +593,30 @@ func (d *DiscordMachineLogin) Start(ctx context.Context) (*bridgev2.LoginStep, e
 
 func (d *DiscordMachineLogin) StartWithParams(ctx context.Context, params bridgev2.LoginStartParams) (*bridgev2.LoginStep, error) {
 	zerolog.Ctx(ctx).Debug().Bool("client_http", params.HTTP != nil).Msg("Starting Discord machine login")
-	httpClient, err := d.httpClient(ctx, params.HTTP)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create http client: %w", err)
-	}
-	d.Machine = discordauth.NewAuthMachine(ctx, httpClient, &d.personality)
+	d.clientHTTP = params.HTTP
+	return initialCredsStep(l10n.Message{}), nil
+}
 
-	if err := d.Machine.Prepare(ctx); err != nil {
+func (d *DiscordMachineLogin) prepareMachine(ctx context.Context) error {
+	httpClient, err := d.httpClient(ctx, d.clientHTTP)
+	if err != nil {
+		return fmt.Errorf("failed to create http client: %w", err)
+	}
+	machine := discordauth.NewAuthMachine(ctx, httpClient, &d.personality)
+
+	if err := machine.Prepare(ctx); err != nil {
 		if isClientHTTPError(err) {
-			return nil, userVisibleLoginError(ctx, err)
+			return userVisibleLoginError(ctx, err)
 		}
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to prepare Discord login")
-		return nil, bridgev2.RespError(mautrix.MUnknown.WithMessage("Failed to prepare Discord login")).WithInternalError(err)
+		return bridgev2.RespError(mautrix.MUnknown.WithMessage("Failed to prepare Discord login")).WithInternalError(err)
 	}
 
-	prompt, done, err := d.Machine.Advance(ctx, nil)
-	if err != nil {
-		return nil, userVisibleLoginError(ctx, fmt.Errorf("failed to start login: %w", err))
+	if _, _, err = machine.Advance(ctx, nil); err != nil {
+		return userVisibleLoginError(ctx, fmt.Errorf("failed to start login: %w", err))
 	}
-	if done != nil {
-		return d.finalize(ctx, done)
-	}
-	return d.stepForPrompt(ctx, prompt)
+	d.Machine = machine
+	return nil
 }
 
 func (d *DiscordMachineLogin) SubmitCookies(ctx context.Context, cookies map[string]string) (*bridgev2.LoginStep, error) {
@@ -685,6 +688,11 @@ func (d *DiscordMachineLogin) submitCreds(ctx context.Context, input map[string]
 }
 
 func (d *DiscordMachineLogin) answer(ctx context.Context, answer *discordauth.Answer) (*bridgev2.LoginStep, error) {
+	if d.Machine == nil {
+		if err := d.prepareMachine(ctx); err != nil {
+			return nil, err
+		}
+	}
 	prompt, done, err := d.Machine.Advance(ctx, answer)
 	if err != nil {
 		return nil, userVisibleLoginError(ctx, err)

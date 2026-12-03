@@ -984,6 +984,27 @@ func messageCtx(ctx context.Context, msg *discordgo.Message) (context.Context, *
 	return log.WithContext(ctx), &log
 }
 
+func addMessageUpdateLogContext(c zerolog.Context, msg *discordgo.Message) zerolog.Context {
+	if msg == nil {
+		return c
+	}
+	c = c.
+		Int("update_message_type", int(msg.Type)).
+		Int("update_flags", int(msg.Flags)).
+		Bool("update_has_edited_ts", msg.EditedTimestamp != nil).
+		Bool("update_has_interaction", msg.Interaction != nil || msg.InteractionMetadata != nil)
+	if msg.Author != nil {
+		c = c.Bool("update_author_bot", msg.Author.Bot).Bool("update_author_system", msg.Author.System)
+	}
+	if msg.WebhookID != "" {
+		c = c.Str("update_webhook_id", msg.WebhookID)
+	}
+	if msg.ApplicationID != "" {
+		c = c.Str("update_application_id", msg.ApplicationID)
+	}
+	return c
+}
+
 func (d *DiscordClient) handleDiscordStateEvent(rawEvt any) {
 	ctx := d.UserLogin.Bridge.BackgroundCtx
 	log := zerolog.Ctx(ctx)
@@ -1375,6 +1396,9 @@ func (d *DiscordClient) handleDiscordEvent(rawEvt any) {
 		}
 
 		wrappedEvt := d.wrapDiscordMessage(ctx, evt.Message, route, bridgev2.RemoteEventEdit)
+		wrappedEvt.LogContext = func(c zerolog.Context) zerolog.Context {
+			return addMessageUpdateLogContext(c, evt.Message)
+		}
 		d.UserLogin.Bridge.QueueRemoteEvent(d.UserLogin, &wrappedEvt)
 	case *discordgo.UserUpdate:
 		// The current user changed. (This is not sent out for anyone else.)

@@ -19,7 +19,10 @@ package connector
 import (
 	"context"
 	"net/http"
+	"sync"
+	"time"
 
+	"github.com/bwmarrin/discordgo"
 	"github.com/rs/zerolog"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/networkid"
@@ -38,6 +41,11 @@ type DiscordConnector struct {
 	MsgConv         *msgconv.MessageConverter
 	attachmentCache *attachmentCache
 	httpClient      *http.Client
+
+	stickerPacksLock      sync.Mutex
+	stickerPacks          []*discordgo.StickerPack
+	stickerPacksErr       error
+	stickerPacksFetchedAt time.Time
 }
 
 var (
@@ -54,6 +62,7 @@ func (d *DiscordConnector) Init(bridge *bridgev2.Bridge) {
 	d.MsgConv.PerMessageProfiles = d.Config.PerMessageProfilesEnabled()
 	d.attachmentCache = NewAttachmentCache()
 	d.MsgConv.CacheDirectMediaAttachment = d.attachmentCache.Insert
+	d.MsgConv.StickerPackURL = d.stickerPackURL
 	d.httpClient = d.Bridge.GetHTTPClientSettings().Compile()
 }
 

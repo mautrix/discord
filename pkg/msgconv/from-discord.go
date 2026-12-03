@@ -653,42 +653,69 @@ func (mc *MessageConverter) renderDiscordVideoEmbed(ctx context.Context, embed *
 	}
 }
 
-func (mc *MessageConverter) renderDiscordSticker(ctx context.Context, sticker *discordgo.StickerItem) *bridgev2.ConvertedMessagePart {
-	var mime string
-	switch sticker.FormatType {
+func StickerMimeType(format discordgo.StickerFormat) string {
+	switch format {
 	case discordgo.StickerFormatTypePNG:
-		mime = "image/png"
+		return "image/png"
 	case discordgo.StickerFormatTypeAPNG:
-		mime = "image/apng"
+		return "image/apng"
 	case discordgo.StickerFormatTypeLottie:
-		mime = "video/lottie+json"
+		return "video/lottie+json"
 	case discordgo.StickerFormatTypeGIF:
-		mime = "image/gif"
-	default:
+		return "image/gif"
+	}
+	return ""
+}
+
+func (mc *MessageConverter) StickerDirectMediaMXC(ctx context.Context, stickerID string, format discordgo.StickerFormat) (id.ContentURIString, error) {
+	mediaID, err := (&discordid.StickerInfo{ID: stickerID, FormatType: format}).Encode()
+	if err != nil {
+		return "", fmt.Errorf("failed to encode sticker %s: %w", stickerID, err)
+	}
+	return mc.Bridge.Matrix.GenerateContentURI(ctx, mediaID)
+}
+
+func (mc *MessageConverter) renderDiscordSticker(ctx context.Context, sticker *discordgo.StickerItem) *bridgev2.ConvertedMessagePart {
+	mime := StickerMimeType(sticker.FormatType)
+	if mime == "" {
 		zerolog.Ctx(ctx).Warn().
 			Int("sticker_format", int(sticker.FormatType)).
 			Str("sticker_id", sticker.ID).
 			Msg("Unknown sticker format")
-	}
-
-	// TODO(skip): Support direct media.
-	reupload, err := mc.ReuploadMedia(ctx, sticker.URL(), mime, "", -1, true)
-	if err != nil {
-		zerolog.Ctx(ctx).Err(err).Msg("Failed to copy sticker to Matrix")
-		return &bridgev2.ConvertedMessagePart{
-			Type:    event.EventMessage,
-			Content: mediaFailedMessage(err),
-		}
+		return nil
 	}
 
 	content := &event.MessageEventContent{
 		Body: sticker.Name, // TODO(skip): Find description from somewhere?
 		Info: &event.FileInfo{
-			MimeType: reupload.MimeType,
-			Size:     reupload.Size,
+			MimeType: mime,
 		},
 	}
-	content.URL, content.File = reupload.MXC, reupload.File
+	if mc.DirectMedia {
+		mxc, err := mc.StickerDirectMediaMXC(ctx, sticker.ID, sticker.FormatType)
+		if err != nil {
+			zerolog.Ctx(ctx).Err(err).Msg("Failed to generate sticker direct media MXC")
+			return conversionFailedPart(err)
+		}
+		content.URL = mxc
+	} else {
+		reupload, err := mc.ReuploadMedia(ctx, sticker.URL(), mime, "", -1, true)
+		if err != nil {
+			zerolog.Ctx(ctx).Err(err).Msg("Failed to copy sticker to Matrix")
+			return &bridgev2.ConvertedMessagePart{
+				Type:    event.EventMessage,
+				Content: mediaFailedMessage(err),
+			}
+		}
+		content.Info.MimeType = reupload.MimeType
+		content.Info.Size = reupload.Size
+		content.URL, content.File = reupload.MXC, reupload.File
+	}
+	var packURL string
+	if mc.StickerPackURL != nil {
+		packURL = mc.StickerPackURL(ctx, ctx.Value(contextKeyDiscordClient).(*discordgo.Session), sticker.ID)
+	}
+	content.Info.BridgedSticker = &event.BridgedSticker{Network: "discord", ID: sticker.ID, PackURL: packURL}
 	cleanupConvertedStickerInfo(content)
 
 	return &bridgev2.ConvertedMessagePart{

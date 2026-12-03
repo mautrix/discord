@@ -25,6 +25,7 @@ import (
 
 	"github.com/bwmarrin/discordgo"
 	"github.com/rs/zerolog"
+	"go.mau.fi/util/exmime"
 	"go.mau.fi/util/ptr"
 	"go.mau.fi/util/variationselector"
 	"maunium.net/go/mautrix/bridgev2"
@@ -93,6 +94,7 @@ func (mc *MessageConverter) ToDiscord(
 	msg *bridgev2.MatrixMessage,
 	channelID string,
 	refererOpt discordgo.RequestOption,
+	nativeSticker bool,
 ) (*discordgo.MessageSend, error) {
 	ctx = context.WithValue(ctx, contextKeyPortal, msg.Portal)
 	ctx = context.WithValue(ctx, contextKeyDiscordClient, session)
@@ -127,6 +129,16 @@ func (mc *MessageConverter) ToDiscord(
 	switch content.MsgType {
 	case event.MsgText, event.MsgEmote, event.MsgNotice:
 		convertMatrix()
+	case event.CapMsgSticker:
+		if nativeSticker && content.Info != nil && content.Info.BridgedSticker != nil &&
+			content.Info.BridgedSticker.Network == "discord" && content.Info.BridgedSticker.ID != "" {
+			req.StickerIDs = &[]string{content.Info.BridgedSticker.ID}
+			break
+		}
+		if content.Info != nil && content.Info.MimeType == "video/lottie+json" {
+			return nil, fmt.Errorf("%w (%s in %s)", bridgev2.ErrUnsupportedMediaType, content.Info.MimeType, event.CapMsgSticker)
+		}
+		fallthrough
 	case event.MsgAudio, event.MsgFile, event.MsgImage, event.MsgVideo:
 		mediaData, err := mc.Bridge.Bot.DownloadMedia(ctx, content.URL, content.File)
 		if err != nil {
@@ -135,9 +147,23 @@ func (mc *MessageConverter) ToDiscord(
 		}
 
 		filename := content.Body
-		hasCaption := content.FileName != "" && content.FileName != content.Body
+		hasCaption := content.MsgType != event.CapMsgSticker && content.FileName != "" && content.FileName != content.Body
 		if content.FileName != "" {
 			filename = content.FileName
+		}
+		stickerMimeType := ""
+		if content.MsgType == event.CapMsgSticker {
+			if content.Info != nil {
+				stickerMimeType = content.Info.MimeType
+			}
+			if stickerMimeType == "" {
+				stickerMimeType = http.DetectContentType(mediaData)
+			}
+			ext := exmime.ExtensionFromMimetype(stickerMimeType)
+			if ext == ".apng" {
+				ext = ".png"
+			}
+			filename = "sticker" + ext
 		}
 		isSpoiler := msg.Event.Content.Raw["page.codeberg.everypizza.msc4193.spoiler"] == true
 
@@ -158,8 +184,10 @@ func (mc *MessageConverter) ToDiscord(
 			ID:       "0",
 			Filename: filename,
 		}
-		if content.Info != nil {
+		if content.Info != nil && content.Info.MimeType != "" {
 			att.OriginalContentType = content.Info.MimeType
+		} else if stickerMimeType != "" {
+			att.OriginalContentType = stickerMimeType
 		}
 		if voiceMeta != nil {
 			req.Flags = ptr.Ptr(discordgo.MessageFlagsIsVoiceMessage)

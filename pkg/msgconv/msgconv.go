@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"sync/atomic"
 
+	"github.com/bwmarrin/discordgo"
 	"github.com/rs/zerolog"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/format"
@@ -43,6 +44,7 @@ type MessageConverter struct {
 	PerMessageProfiles bool
 
 	CacheDirectMediaAttachment func(info *discordid.MediaInfo, discordURL string)
+	StickerPackURL             func(ctx context.Context, session *discordgo.Session, stickerID string) string
 
 	HTMLParser *format.HTMLParser
 

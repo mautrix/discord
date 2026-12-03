@@ -89,6 +89,10 @@ func (m *DiscordMessage) ConvertEdit(
 		Str("action", "convert discord edit").Logger()
 	ctx = log.WithContext(ctx)
 
+	if m.Data.Poll != nil {
+		return nil, fmt.Errorf("%w (poll messages can't be edited)", bridgev2.ErrIgnoringRemoteEvent)
+	}
+
 	newMeta := discordid.NewMessageMetadata(m.Data)
 	var lastEditTS time.Time
 	for _, part := range existingParts {

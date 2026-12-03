@@ -121,6 +121,8 @@ var discordCaps = &event.RoomFeatures{
 	Edit:     event.CapLevelFullySupported,
 	Delete:   event.CapLevelFullySupported,
 
+	PollResultsAPI: true,
+
 	MarkAsUnread: true,
 
 	Formatting: event.FormattingFeatureMap{

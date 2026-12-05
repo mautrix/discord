@@ -1390,13 +1390,17 @@ func (d *DiscordClient) handleDiscordEvent(rawEvt any) {
 		if !bridged {
 			return
 		}
-		if evt.Author != nil && evt.Author.ID == discordid.DeletedGuildUserID {
-			log.Debug().Msg("Ignoring message update reassigning message to deleted user")
-			return
-		}
-
 		if err := d.upsertThreadInfoFromMessage(ctx, evt.Message); err != nil {
 			log.Err(err).Str("message_id", evt.ID).Msg("Failed to persist thread info from message update")
+		}
+		if evt.Author != nil && evt.Author.ID == discordid.DeletedGuildUserID {
+			target, err := d.UserLogin.Bridge.DB.Message.GetFirstPartByID(ctx, d.UserLogin.ID, discordid.MakeMessageID(evt.ID))
+			if err != nil {
+				log.Err(err).Msg("Failed to get target message of update from deleted user")
+			} else if target != nil && target.SenderID != discordid.MakeUserID(discordid.DeletedGuildUserID) {
+				log.Debug().Msg("Ignoring message update reassigning message to deleted user")
+				return
+			}
 		}
 
 		wrappedEvt := d.wrapDiscordMessage(ctx, evt.Message, route, bridgev2.RemoteEventEdit)

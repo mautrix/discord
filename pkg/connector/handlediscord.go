@@ -1390,6 +1390,10 @@ func (d *DiscordClient) handleDiscordEvent(rawEvt any) {
 		if !bridged {
 			return
 		}
+		if evt.Author != nil && evt.Author.ID == discordid.DeletedGuildUserID {
+			log.Debug().Msg("Ignoring message update reassigning message to deleted user")
+			return
+		}
 
 		if err := d.upsertThreadInfoFromMessage(ctx, evt.Message); err != nil {
 			log.Err(err).Str("message_id", evt.ID).Msg("Failed to persist thread info from message update")

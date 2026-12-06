@@ -407,13 +407,17 @@ func (d *DiscordMachineLogin) mfaMethodStep(ctx context.Context, prompt *discord
 			WithLoginErrorKind(mautrix.LoginErrorKindUnsupported)
 	}
 
+	passkeyOnly := challenge.WebAuthnCredential != nil && !challenge.SMSEnabled && !challenge.TOTPEnabled
 	instructions := msgStepMFAMethodInstructions.Message()
-	if prompt.Reason != "" {
-		if challenge.BackupCodesAccepted {
-			instructions = msgStepMFAMethodRetryBackupInstructions.Message()
-		} else {
-			instructions = msgStepMFAMethodRetryInstructions.Message()
-		}
+	switch {
+	case passkeyOnly && prompt.Reason != "":
+		instructions = msgStepMFAPasskeyOnlyRetryInstructions.Message()
+	case passkeyOnly:
+		instructions = msgStepMFAPasskeyOnlyInstructions.Message()
+	case prompt.Reason != "" && challenge.BackupCodesAccepted && challenge.TOTPEnabled:
+		instructions = msgStepMFAMethodRetryBackupInstructions.Message()
+	case prompt.Reason != "":
+		instructions = msgStepMFAMethodRetryInstructions.Message()
 	}
 
 	d.mfaChallenge = challenge
@@ -434,13 +438,17 @@ func (d *DiscordMachineLogin) mfaMethodStep(ctx context.Context, prompt *discord
 	}, nil
 }
 
-func mfaCodeStep(authType discordauth.AuthenticatorType) (*bridgev2.LoginStep, error) {
+func (d *DiscordMachineLogin) mfaCodeStep(authType discordauth.AuthenticatorType) (*bridgev2.LoginStep, error) {
 	switch authType {
 	case discordauth.AuthenticatorBackup:
+		instructions := msgStepMFABackupInstructions.Message()
+		if d.mfaChallenge != nil && !d.mfaChallenge.TOTPEnabled {
+			instructions = msgStepMFABackupNoTOTPInstructions.Message()
+		}
 		return &bridgev2.LoginStep{
 			Type:         bridgev2.LoginStepTypeUserInput,
 			StepID:       LoginStepIDMachineMFABackup,
-			Instructions: msgStepMFABackupInstructions.Message(),
+			Instructions: instructions,
 			UserInputParams: &bridgev2.LoginUserInputParams{
 				Fields: []bridgev2.LoginInputDataField{
 					{
@@ -740,7 +748,7 @@ func (d *DiscordMachineLogin) stepForPrompt(ctx context.Context, prompt *discord
 	case prompt.MFAChallengePrompt != nil:
 		return d.mfaMethodStep(ctx, prompt.MFAChallengePrompt)
 	case prompt.MFACodePrompt != nil:
-		return mfaCodeStep(prompt.MFACodePrompt.Type)
+		return d.mfaCodeStep(prompt.MFACodePrompt.Type)
 	default:
 		return nil, fmt.Errorf("auth machine returned an empty prompt")
 	}

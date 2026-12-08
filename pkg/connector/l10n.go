@@ -44,6 +44,9 @@ var (
 	msgStepMFASMSInstructions                 = L.Define("login.step.mfa.sms.instructions", "Enter the code Discord just texted you.")
 	msgStepMFATOTPInstructions                = L.Define("login.step.mfa.totp.instructions", "Enter the code from your authenticator app.")
 	msgStepMFABackupInstructions              = L.Define("login.step.mfa.backup.instructions", "If your authenticator app is unavailable, you can sign in with a backup code. Backup codes are meant for emergencies only.")
+	msgStepMFAPasskeyOnlyInstructions         = L.Define("login.step.mfa.method.passkey_only.instructions", "Discord passkeys and security keys don’t work with this login method yet. Enter one of your Discord backup codes, or start over and choose QR Code to log in with the Discord app on another device.")
+	msgStepMFAPasskeyOnlyRetryInstructions    = L.Define("login.step.mfa.method.retry_passkey_only.instructions", "That backup code didn’t work. Discord passkeys and security keys don’t work with this login method yet. Try another backup code, or start over and choose QR Code to log in with the Discord app on another device.")
+	msgStepMFABackupNoTOTPInstructions        = L.Define("login.step.mfa.backup.no_totp.instructions", "Enter one of the backup codes Discord gave you when you set up two-factor authentication.")
 	msgStepCaptchaInstructions                = L.Define("login.step.captcha.instructions", "Discord is presenting a CAPTCHA challenge.")
 	msgStepCompleteInstructions               = L.Define(
 		"login.step.complete.instructions", "Logged in as {username}",

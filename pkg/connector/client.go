@@ -91,6 +91,8 @@ type DiscordClient struct {
 	vitalsMu  sync.Mutex // guards vitals and safetyHub
 	vitals    *vitals
 	safetyHub *discordgo.SafetyHub // last fetched safety hub information when permitted
+
+	checkingToken atomic.Bool
 }
 
 func (d *DiscordConnector) LoadUserLogin(ctx context.Context, login *bridgev2.UserLogin) error {
@@ -1458,7 +1460,14 @@ func (d *DiscordClient) tryWrappingError(ctx context.Context, err error) error {
 	}
 
 	var restErr *discordgo.RESTError
-	if !errors.As(err, &restErr) || restErr.Message == nil {
+	if !errors.As(err, &restErr) {
+		return err
+	}
+	if isUnauthorized(restErr) {
+		d.checkTokenAfterUnauthorized(ctx)
+		return err
+	}
+	if restErr.Message == nil {
 		return err
 	}
 
@@ -1492,6 +1501,27 @@ const (
 	errCodeFriendRequestNeedsConfirmation = 80013
 	discordDMHelpURL                      = "https://support.discord.com/hc/en-us/articles/360060145013"
 )
+
+func isUnauthorized(restErr *discordgo.RESTError) bool {
+	return restErr.Response != nil && restErr.Response.StatusCode == http.StatusUnauthorized
+}
+
+func (d *DiscordClient) checkTokenAfterUnauthorized(ctx context.Context) {
+	if !d.HasToken() || d.Session == nil || !d.checkingToken.CompareAndSwap(false, true) {
+		return
+	}
+	defer d.checkingToken.Store(false)
+	log := zerolog.Ctx(ctx)
+	_, err := d.Session.User("@me")
+	var restErr *discordgo.RESTError
+	if err == nil || !errors.As(err, &restErr) || !isUnauthorized(restErr) {
+		log.Warn().Err(err).Msg("Got HTTP 401 from Discord, but fetching @me didn't confirm the token is invalid")
+		return
+	}
+	log.Warn().Msg("Discord rejected the token on REST requests")
+	d.tokenInvalidated(context.WithoutCancel(ctx), "rest unauthorized")
+	d.Disconnect()
+}
 
 func isUnknownMessage(err error) bool {
 	var restErr *discordgo.RESTError

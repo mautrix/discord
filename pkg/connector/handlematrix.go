@@ -125,7 +125,7 @@ func (d *DiscordClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.M
 		return nil, err
 	}
 
-	sendReq, err := d.connector.MsgConv.ToDiscord(ctx, d.Session, msg, channelID, refererOpt, true)
+	sendReq, err := d.connector.MsgConv.ToDiscord(ctx, d.Session, d.httpClient, msg, channelID, refererOpt, true)
 	if err != nil {
 		return nil, d.tryWrappingError(ctx, err)
 	}
@@ -174,7 +174,7 @@ func (d *DiscordClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.M
 	sentMsg, err := d.Session.ChannelMessageSendComplex(channelID, sendReq, refererOpt, discordgo.WithContext(ctx))
 	if isNativeSticker && isStickerRejection(err) && (msg.Content.Info == nil || msg.Content.Info.MimeType != "video/lottie+json") {
 		log.Warn().Err(err).Msg("Discord rejected sticker, sending it as an image")
-		imageReq, convErr := d.connector.MsgConv.ToDiscord(ctx, d.Session, msg, channelID, refererOpt, false)
+		imageReq, convErr := d.connector.MsgConv.ToDiscord(ctx, d.Session, d.httpClient, msg, channelID, refererOpt, false)
 		if convErr != nil {
 			msg.RemovePending(txnID)
 			return nil, d.tryWrappingError(ctx, convErr)

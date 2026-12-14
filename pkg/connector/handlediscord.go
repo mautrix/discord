@@ -110,6 +110,7 @@ func (m *DiscordMessage) ConvertEdit(
 		intent,
 		m.Client.UserLogin,
 		m.Client.Session,
+		m.Client.httpClient,
 		m.Data,
 		m.ThreadRootID,
 	)
@@ -343,7 +344,7 @@ func (m *DiscordMessage) GetTransactionID() networkid.TransactionID {
 }
 
 func (m *DiscordMessage) ConvertMessage(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI) (*bridgev2.ConvertedMessage, error) {
-	converted := m.Client.connector.MsgConv.ToMatrix(ctx, portal, intent, m.Client.UserLogin, m.Client.Session, m.Data, m.ThreadRootID)
+	converted := m.Client.connector.MsgConv.ToMatrix(ctx, portal, intent, m.Client.UserLogin, m.Client.Session, m.Client.httpClient, m.Data, m.ThreadRootID)
 	converted.MergeCaption()
 	return converted, nil
 }

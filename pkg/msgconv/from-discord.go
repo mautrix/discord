@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"html"
 	"mime"
+	"net/http"
 	"net/url"
 	"path"
 	"strconv"
@@ -52,6 +53,7 @@ const (
 	contextKeyIntent
 	contextKeyUserLogin
 	contextKeyDiscordClient
+	contextKeyMediaHTTPClient
 )
 
 // videoEmbedPartIDPrefix is prepended to a video embed's URL to form its
@@ -68,6 +70,7 @@ func (mc *MessageConverter) ToMatrix(
 	intent bridgev2.MatrixAPI,
 	source *bridgev2.UserLogin,
 	session *discordgo.Session,
+	mediaHTTPClient *http.Client,
 	msg *discordgo.Message,
 	knownThreadRoot *networkid.MessageID,
 ) *bridgev2.ConvertedMessage {
@@ -75,6 +78,7 @@ func (mc *MessageConverter) ToMatrix(
 	ctx = context.WithValue(ctx, contextKeyIntent, intent)
 	ctx = context.WithValue(ctx, contextKeyPortal, portal)
 	ctx = context.WithValue(ctx, contextKeyDiscordClient, session)
+	ctx = context.WithValue(ctx, contextKeyMediaHTTPClient, mediaHTTPClient)
 	if msg.Type == discordgo.MessageTypeThreadStarterMessage {
 		return &bridgev2.ConvertedMessage{}
 	}

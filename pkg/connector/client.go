@@ -1520,7 +1520,7 @@ func dmChannelRecipientID(ch *discordgo.Channel) *string {
 	if ch.Type != discordgo.ChannelTypeDM {
 		return nil
 	}
-	if len(ch.Recipients) != 1 {
+	if len(ch.Recipients) != 1 || ch.Recipients[0] == nil {
 		return nil
 	}
 
@@ -1640,7 +1640,7 @@ func (d *DiscordClient) dmChannelForUserID(userID string) *discordgo.Channel {
 	defer d.Session.State.RUnlock()
 
 	for _, ch := range d.Session.State.PrivateChannels {
-		if len(ch.Recipients) == 1 && ch.Recipients[0].ID == userID {
+		if ch != nil && ch.Type == discordgo.ChannelTypeDM && len(ch.Recipients) == 1 && ch.Recipients[0] != nil && ch.Recipients[0].ID == userID {
 			return ch
 		}
 	}

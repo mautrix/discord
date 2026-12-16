@@ -353,7 +353,7 @@ func (r *discordTagHTMLRenderer) renderDiscordMention(w util.BufWriter, source [
 			r, err = rtr.Route(node.ctx, mentionedChannelID)
 
 			if err == nil && !r.Uncertain {
-				if portal, _ := node.portal.Bridge.GetExistingPortalByKey(node.ctx, r.PortalKey); portal != nil {
+				if portal, _ := node.portal.Bridge.GetExistingPortalByKey(node.ctx, r.PortalKey); portal != nil && (portal.Receiver == "" || portal.Receiver == node.portal.Receiver) {
 					if portal.MXID != "" {
 						_, _ = fmt.Fprintf(w, `<a href="%s">%s</a>`, portal.MXID.URI(portal.Bridge.Matrix.ServerName()).MatrixToURL(), html.EscapeString(portal.Name))
 					} else {

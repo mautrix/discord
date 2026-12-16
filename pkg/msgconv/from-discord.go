@@ -481,7 +481,7 @@ func (mc *MessageConverter) discordMentions(msg *discordgo.Message, source *brid
 
 var errForwardedPortalNotFound = errors.New("containing portal for forwarded message doesn't exist")
 
-func (mc *MessageConverter) forwardedMessageOrigLink(ctx context.Context, source *bridgev2.UserLogin, msg *discordgo.Message, msgTSText string) (string, error) {
+func (mc *MessageConverter) forwardedMessageOrigLink(ctx context.Context, portal *bridgev2.Portal, source *bridgev2.UserLogin, msg *discordgo.Message, msgTSText string) (string, error) {
 	router, ok := source.Client.(router.Router)
 	if !ok {
 		return "", fmt.Errorf("network api can't route") // impossible?
@@ -495,7 +495,7 @@ func (mc *MessageConverter) forwardedMessageOrigLink(ctx context.Context, source
 	if err != nil {
 		return "", fmt.Errorf("couldn't get containing portal for forwarded message: %w", err)
 	}
-	if forwardedFromPortal == nil {
+	if forwardedFromPortal == nil || (forwardedFromPortal.Receiver != "" && forwardedFromPortal.Receiver != portal.Receiver) {
 		return "", errForwardedPortalNotFound
 	}
 
@@ -540,7 +540,7 @@ func (mc *MessageConverter) forwardedMessageHTMLPart(ctx context.Context, portal
 		forwardedHTML = mc.renderDiscordMarkdownOnlyHTMLNoUnwrap(ctx, portal, source, snapshot.Content, true)
 	}
 	msgTSText := snapshot.Timestamp.Format("2006-01-02 15:04 MST")
-	origLink, err := mc.forwardedMessageOrigLink(ctx, source, msg, msgTSText)
+	origLink, err := mc.forwardedMessageOrigLink(ctx, portal, source, msg, msgTSText)
 	if errors.Is(err, errForwardedPortalNotFound) {
 		log.Debug().Msg("Forwarded message is from a channel without a portal, linking to Discord")
 		ref := msg.MessageReference

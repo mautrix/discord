@@ -355,7 +355,7 @@ func (r *discordTagHTMLRenderer) renderDiscordMention(w util.BufWriter, source [
 					if portal.MXID != "" {
 						_, _ = fmt.Fprintf(w, `<a href="%s">%s</a>`, portal.MXID.URI(portal.Bridge.Matrix.ServerName()).MatrixToURL(), html.EscapeString(portal.Name))
 					} else {
-						_, _ = w.WriteString(portal.Name)
+						_, _ = w.WriteString(html.EscapeString(portal.Name))
 					}
 					return
 				}

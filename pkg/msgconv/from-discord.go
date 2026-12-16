@@ -486,7 +486,7 @@ func (mc *MessageConverter) forwardedMessageOrigLink(ctx context.Context, source
 		return fmt.Sprintf(
 			`<a href="%s">%s • %s</a>`,
 			forwardedFromPortal.MXID.EventURI(origMessage.MXID, mc.Bridge.Matrix.ServerName()),
-			forwardedFromPortal.Name,
+			html.EscapeString(forwardedFromPortal.Name),
 			msgTSText,
 		), nil
 	}
@@ -497,12 +497,12 @@ func (mc *MessageConverter) forwardedMessageOrigLink(ctx context.Context, source
 		return fmt.Sprintf(
 			`<a href="%s">%s</a> • %s`,
 			forwardedFromPortal.MXID.URI(mc.Bridge.Matrix.ServerName()),
-			forwardedFromPortal.Name,
+			html.EscapeString(forwardedFromPortal.Name),
 			msgTSText,
 		), nil
 	} else if forwardedFromPortal.Name != "" {
 		// We only have the name of the portal.
-		return fmt.Sprintf("%s • %s", forwardedFromPortal.Name, msgTSText), nil
+		return fmt.Sprintf("%s • %s", html.EscapeString(forwardedFromPortal.Name), msgTSText), nil
 	}
 
 	// Give up if we don't have the message nor any portal information.

@@ -887,7 +887,7 @@ func (mc *MessageConverter) renderDiscordRichEmbed(ctx context.Context, source *
 		} else {
 			formattedTime = parsedTS.Format(discordTimestampStyle('F').Format())
 		}
-		embedDateHTML = fmt.Sprintf(embedHTMLDate, embed.Timestamp, formattedTime)
+		embedDateHTML = fmt.Sprintf(embedHTMLDate, html.EscapeString(embed.Timestamp), html.EscapeString(formattedTime))
 	}
 
 	if embed.Footer != nil {

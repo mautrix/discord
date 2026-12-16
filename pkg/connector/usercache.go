@@ -22,6 +22,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/bwmarrin/discordgo"
@@ -54,11 +55,14 @@ func (uc *UserCache) UpdateWithReady(ready *discordgo.Ready) {
 	uc.lock.Lock()
 	defer uc.lock.Unlock()
 
-	self := ready.User
-	uc.cache[self.ID] = self
+	if ready.User != nil {
+		uc.cache[ready.User.ID] = cloneUser(ready.User)
+	}
 
 	for _, user := range ready.Users {
-		uc.cache[user.ID] = user
+		if user != nil {
+			uc.cache[user.ID] = cloneUser(user)
+		}
 	}
 }
 
@@ -107,7 +111,7 @@ func (uc *UserCache) UpdateWithMessages(msgs []*discordgo.Message) []string {
 	defer uc.lock.Unlock()
 
 	for _, user := range collectedUsers {
-		uc.cache[user.ID] = user
+		uc.cache[user.ID] = cloneUser(user)
 	}
 
 	return slices.Collect(maps.Keys(collectedUsers))
@@ -121,7 +125,7 @@ func (uc *UserCache) UpdateWithUser(user *discordgo.User) {
 	uc.lock.Lock()
 	defer uc.lock.Unlock()
 
-	uc.cache[user.ID] = user
+	uc.cache[user.ID] = cloneUser(user)
 }
 
 // MergePartialUser merges the populated fields of a partial user (such as the
@@ -215,7 +219,79 @@ func (uc *UserCache) Resolve(ctx context.Context, userID string) *discordgo.User
 		return nil
 	}
 
-	uc.cache[userID] = user
+	uc.cache[userID] = cloneUser(user)
 
 	return user
+}
+
+func cloneUser(user *discordgo.User) *discordgo.User {
+	if user == nil {
+		return nil
+	}
+	copied := *user
+	return &copied
+}
+
+func (uc *UserCache) Get(userID string) *discordgo.User {
+	if uc == nil || userID == "" {
+		return nil
+	}
+
+	uc.lock.Lock()
+	defer uc.lock.Unlock()
+
+	return cloneUser(uc.cache[userID])
+}
+
+func (uc *UserCache) FindByUsername(username, excludeID string) (*discordgo.User, int) {
+	if uc == nil || username == "" {
+		return nil, 0
+	}
+
+	uc.lock.Lock()
+	defer uc.lock.Unlock()
+
+	var best *discordgo.User
+	bestScore := 0
+	for id, user := range uc.cache {
+		if id == excludeID || user == nil {
+			continue
+		}
+		score := matchDiscordUsername(user, username)
+		if betterUsernameMatch(user, score, best, bestScore) {
+			best = user
+			bestScore = score
+		}
+	}
+	if best == nil {
+		return nil, 0
+	}
+	return cloneUser(best), bestScore
+}
+
+func matchDiscordUsername(user *discordgo.User, username string) int {
+	if user == nil || user.ID == "" || user.Username == "" ||
+		user.ID == discordid.DeletedGuildUserID || user.Discriminator == "0000" {
+		return 0
+	}
+	if user.Discriminator != "" && strings.EqualFold(user.String(), username) {
+		return 2
+	}
+	if strings.EqualFold(user.Username, username) {
+		return 1
+	}
+	return 0
+}
+
+func betterUsernameMatch(candidate *discordgo.User, candidateScore int, best *discordgo.User, bestScore int) bool {
+	if candidateScore == 0 {
+		return false
+	}
+	if best == nil || candidateScore != bestScore {
+		return candidateScore > bestScore
+	}
+	if candidate.Bot != best.Bot {
+		return !candidate.Bot
+	}
+	return candidate.ID < best.ID
 }

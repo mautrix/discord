@@ -1288,6 +1288,9 @@ func (d *DiscordClient) handleDiscordEvent(rawEvt any) {
 		if !bridged {
 			return
 		}
+		if evt.GuildID != "" && (!d.guildIsBridged(evt.GuildID) || !d.canSeeGuildChannel(ctx, evt.Channel)) {
+			return
+		}
 		err := d.handleChannelUpdate(ctx, evt)
 		if err != nil {
 			log.Err(err).Msg("Failed to handle channel update")

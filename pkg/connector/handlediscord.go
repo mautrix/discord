@@ -820,6 +820,9 @@ func (d *DiscordClient) handleRecipientRemove(ctx context.Context, evt *discordg
 }
 
 func (d *DiscordClient) handleGuildMemberJoinMessage(ctx context.Context, msg *discordgo.Message, route *router.Route) {
+	if d.connector.Bridge.GetCachedUserLoginByID(discordid.MakeUserLoginID(msg.Author.ID)) != nil {
+		return
+	}
 	ts := msg.Timestamp
 	if ts.IsZero() {
 		ts = time.Now()

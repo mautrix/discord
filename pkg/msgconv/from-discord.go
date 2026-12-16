@@ -456,9 +456,27 @@ func (mc *MessageConverter) renderDiscordTextMessage(ctx context.Context, intent
 	}
 
 	content := format.HTMLToContent(fullHTML)
+	content.Mentions = mc.discordMentions(msg, source)
 	content.BeeperLinkPreviews = previews
 
 	return &bridgev2.ConvertedMessagePart{Type: event.EventMessage, Content: &content}
+}
+
+func (mc *MessageConverter) discordMentions(msg *discordgo.Message, source *bridgev2.UserLogin) *event.Mentions {
+	mentions := &event.Mentions{}
+	for _, user := range msg.Mentions {
+		if user == nil {
+			continue
+		}
+		if user.ID == discordid.ParseUserLoginID(source.ID) {
+			mentions.Add(source.UserMXID)
+		} else if ul := mc.Bridge.GetCachedUserLoginByID(discordid.MakeUserLoginID(user.ID)); ul != nil {
+			mentions.Add(ul.UserMXID)
+		} else {
+			mentions.Add(mc.Bridge.Matrix.FormatGhostMXID(discordid.MakeUserID(user.ID)))
+		}
+	}
+	return mentions
 }
 
 var errForwardedPortalNotFound = errors.New("containing portal for forwarded message doesn't exist")

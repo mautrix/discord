@@ -392,12 +392,13 @@ func (r *discordTagHTMLRenderer) renderDiscordMention(w util.BufWriter, source [
 		fullRFC := ts.Format(fullDatetimeFormat)
 		fullHumanReadable := ts.Format(discordTimestampStyle('F').Format())
 		_, _ = fmt.Fprintf(w, `<time title="%s" datetime="%s" data-discord-style="%c"><strong>%s</strong></time>`, fullHumanReadable, fullRFC, node.style, formatted)
+		return
 	}
 	stringifiable, ok := n.(fmt.Stringer)
 	if ok {
-		_, _ = w.WriteString(stringifiable.String())
+		_, _ = w.WriteString(html.EscapeString(stringifiable.String()))
 	} else {
-		_, _ = w.Write(source)
+		_, _ = w.Write(util.EscapeHTML(source))
 	}
 	return
 }

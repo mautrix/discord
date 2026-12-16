@@ -295,7 +295,7 @@ func (r *discordTagHTMLRenderer) renderDiscordMention(w util.BufWriter, source [
 		discordUserID := strconv.FormatInt(node.id, 10)
 		bridge := node.portal.Bridge
 
-		if ghost, _ := bridge.GetGhostByID(node.ctx, discordid.MakeUserID(discordUserID)); ghost != nil {
+		if ghost, _ := bridge.GetExistingGhostByID(node.ctx, discordid.MakeUserID(discordUserID)); ghost != nil {
 			// TODO: Provide some kind of config option for this in the future.
 			// msgconv being in its own package means we can't just reach into
 			// the config. For now, avoid.
@@ -305,6 +305,8 @@ func (r *discordTagHTMLRenderer) renderDiscordMention(w util.BufWriter, source [
 			// }
 			mxid = ghost.Intent.GetMXID()
 			name = ghost.Name
+		} else {
+			mxid = bridge.Matrix.FormatGhostMXID(discordid.MakeUserID(discordUserID))
 		}
 		if discordUserID == discordid.ParseUserLoginID(node.source.ID) {
 			// Mentioning ourselves.

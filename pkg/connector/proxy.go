@@ -18,6 +18,7 @@ package connector
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -55,7 +56,10 @@ func (d *DiscordConnector) resolveHTTPClientSettings(
 
 	settings, err := d.Bridge.GetHTTPClientSettings().WithProxy(proxyURL)
 	if err != nil {
-		return exhttp.ClientSettings{}, fmt.Errorf("failed to apply proxy %q: %w", proxyURL, err)
+		if urlErr, ok := errors.AsType[*url.Error](err); ok {
+			err = urlErr.Err
+		}
+		return exhttp.ClientSettings{}, fmt.Errorf("failed to apply proxy: %w", err)
 	}
 
 	return settings, nil

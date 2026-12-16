@@ -281,7 +281,7 @@ const forwardTemplateHTML = `<blockquote>
 </blockquote>`
 
 const msgInteractionTemplateHTML = `<blockquote>
-<a href="https://matrix.to/#/%s">%s</a> used <font color="#3771bb">/%s</font>
+<a href="%s">%s</a> used <font color="#3771bb">/%s</font>
 </blockquote>`
 
 const msgComponentTemplateHTML = `<p>This message contains interactive elements. Use the Discord app to interact with the message.</p>`
@@ -390,7 +390,12 @@ func (mc *MessageConverter) renderDiscordTextMessage(ctx context.Context, intent
 		ghost, err := mc.Bridge.GetGhostByID(ctx, discordid.MakeUserID(msg.Interaction.User.ID))
 		// TODO(skip): Try doing ghost.UpdateInfoIfNecessary.
 		if err == nil {
-			htmlParts = append(htmlParts, fmt.Sprintf(msgInteractionTemplateHTML, ghost.Intent.GetMXID(), ghost.Name, msg.Interaction.Name))
+			htmlParts = append(htmlParts, fmt.Sprintf(
+				msgInteractionTemplateHTML,
+				html.EscapeString(ghost.Intent.GetMXID().URI().MatrixToURL()),
+				html.EscapeString(ghost.Name),
+				html.EscapeString(msg.Interaction.Name),
+			))
 		} else {
 			log.Err(err).Msg("Couldn't get ghost by ID while bridging interaction")
 		}

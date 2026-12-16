@@ -246,6 +246,11 @@ func (p *ProvisioningAPI) bridgeGuild(w http.ResponseWriter, r *http.Request, lo
 		Str("guild_id", guildID).
 		Msg("requested to bridge guild via provisioning api")
 
+	if _, err := client.Session.State.Guild(guildID); err != nil {
+		mautrix.MNotFound.WithMessage("guild not found").Write(w)
+		return
+	}
+
 	alreadyBridged := client.setGuildBridged(guildID, true)
 
 	if err := login.Save(r.Context()); err != nil {

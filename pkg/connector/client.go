@@ -91,6 +91,8 @@ type DiscordClient struct {
 	vitalsMu  sync.Mutex // guards vitals and safetyHub
 	vitals    *vitals
 	safetyHub *discordgo.SafetyHub // last fetched safety hub information when permitted
+
+	checkingToken atomic.Bool
 }
 
 func (d *DiscordConnector) LoadUserLogin(ctx context.Context, login *bridgev2.UserLogin) error {
@@ -1579,6 +1581,10 @@ func (d *DiscordClient) tapDiscordRESTResponse(req *http.Request, resp *http.Res
 	// response from Discord, so don't block here.
 	ctx := context.Background()
 
+	if resp.StatusCode == http.StatusUnauthorized && d.HasToken() && d.checkingToken.CompareAndSwap(false, true) {
+		go d.checkTokenAfterUnauthorized()
+	}
+
 	if d.Session != nil && !d.Session.IsUser {
 		return
 	}
@@ -1601,6 +1607,20 @@ func (d *DiscordClient) tapDiscordRESTResponse(req *http.Request, resp *http.Res
 	// (This fires a goroutine under the hood so it's alright to call this from
 	// here.)
 	d.UserLogin.TrackAnalytics("Discord CAPTCHA challenge", props)
+}
+
+func (d *DiscordClient) checkTokenAfterUnauthorized() {
+	defer d.checkingToken.Store(false)
+	log := d.UserLogin.Log.With().Str("action", "check token after unauthorized").Logger()
+	_, err := d.Session.User("@me")
+	var restErr *discordgo.RESTError
+	if !errors.As(err, &restErr) || restErr.Response.StatusCode != http.StatusUnauthorized {
+		log.Warn().Err(err).Msg("Got HTTP 401 from Discord, but fetching @me didn't confirm the token is invalid")
+		return
+	}
+	log.Warn().Msg("Discord rejected the token on REST requests")
+	d.tokenInvalidated(log.WithContext(d.UserLogin.Bridge.BackgroundCtx), "rest unauthorized")
+	d.Disconnect()
 }
 
 func (d *DiscordClient) relationshipWithUserID(userID string) *discordgo.Relationship {

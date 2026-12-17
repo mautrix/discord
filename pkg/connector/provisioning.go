@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/bwmarrin/discordgo"
@@ -28,6 +29,7 @@ import (
 	"go.mau.fi/util/exhttp"
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/simplevent"
 
 	"go.mau.fi/mautrix-discord/pkg/discordid"
 )
@@ -202,38 +204,6 @@ func normalizeGuildID(guildID string) string {
 	return strings.TrimPrefix(guildID, discordid.GuildPortalKeySigil)
 }
 
-// collectAllGuildPortals fetches all portals associated with a guild. This
-// includes the guild space portal itself as well as child portals inside of
-// portals that represent guild category channels.
-//
-// The order of the returned slice is undefined.
-func (p *ProvisioningAPI) collectAllGuildPortals(ctx context.Context, guild *bridgev2.Portal) ([]*bridgev2.Portal, error) {
-	if guild == nil {
-		return nil, nil
-	}
-
-	// Fetch all top-level channels and category channels.
-	children, err := p.connector.Bridge.GetChildPortals(ctx, guild.PortalKey)
-	if err != nil {
-		return nil, err
-	}
-
-	portals := make([]*bridgev2.Portal, 0, 1+len(children))
-	portals = append(portals, guild)
-	portals = append(portals, children...)
-
-	// Fetch channels that are inside of categories.
-	for _, child := range children {
-		grandchildren, err := p.connector.Bridge.GetChildPortals(ctx, child.PortalKey)
-		if err != nil {
-			return nil, err
-		}
-		portals = append(portals, grandchildren...)
-	}
-
-	return portals, nil
-}
-
 func (p *ProvisioningAPI) bridgeGuild(w http.ResponseWriter, r *http.Request, login *bridgev2.UserLogin, client *DiscordClient) {
 	guildID := normalizeGuildID(r.PathValue("guildID"))
 	if guildID == "" {
@@ -245,6 +215,11 @@ func (p *ProvisioningAPI) bridgeGuild(w http.ResponseWriter, r *http.Request, lo
 		Str("login_id", discordid.ParseUserLoginID(login.ID)).
 		Str("guild_id", guildID).
 		Msg("requested to bridge guild via provisioning api")
+
+	if _, err := client.Session.State.Guild(guildID); err != nil {
+		mautrix.MNotFound.WithMessage("guild not found").Write(w)
+		return
+	}
 
 	alreadyBridged := client.setGuildBridged(guildID, true)
 
@@ -409,7 +384,7 @@ func (p *ProvisioningAPI) unbridgeGuild(w http.ResponseWriter, r *http.Request, 
 
 	// Immediately record user intent by committing the change to UserLogin
 	// metadata, even if the portal deletion we're about to attempt fails.
-	client.setGuildBridged(guildID, false)
+	wasBridged := client.setGuildBridged(guildID, false)
 	if err := login.Save(ctx); err != nil {
 		log.Err(err).Msg("Failed to save login after guild unbridge request")
 		mautrix.MUnknown.WithMessage("failed to save login: %v", err).Write(w)
@@ -430,27 +405,50 @@ func (p *ProvisioningAPI) unbridgeGuild(w http.ResponseWriter, r *http.Request, 
 		}.Write(w)
 		return
 	}
+	if !wasBridged {
+		up, err := p.connector.Bridge.DB.UserPortal.Get(ctx, login.UserLogin, portalKey)
+		if err != nil {
+			log.Err(err).Msg("Failed to get user portal for guild")
+			mautrix.MUnknown.WithMessage("failed to get user portal: %v", err).Write(w)
+			return
+		} else if up == nil {
+			mautrix.RespError{
+				ErrCode: ErrCodeGuildNotBridged,
+				Err:     "guild is not bridged",
+			}.Write(w)
+			return
+		}
+	}
 
-	deletingPortals, err := p.collectAllGuildPortals(ctx, guildPortal)
+	children, err := p.connector.Bridge.GetChildPortals(ctx, portalKey)
 	if err != nil {
-		log.Err(err).Msg("Failed to collect portal subtree for deletion")
-		mautrix.MUnknown.WithMessage("failed to collect portal subtree for deletion: %v", err).Write(w)
+		log.Err(err).Msg("Failed to get guild child portals")
+		mautrix.MUnknown.WithMessage("failed to get child portals: %v", err).Write(w)
 		return
 	}
-	// DeleteManyPortals will sort by depth for us so children get deleted
-	// before their parents.
-	bridgev2.DeleteManyPortals(ctx, deletingPortals, func(portal *bridgev2.Portal, del bool, err error) {
-		log.Err(err).
-			Stringer("portal_mxid", portal.MXID).
-			Bool("delete_room", del).
-			Msg("Failed during portal cleanup")
-	})
+	portals := []*bridgev2.Portal{guildPortal}
+	for _, child := range children {
+		grandchildren, err := p.connector.Bridge.GetChildPortals(ctx, child.PortalKey)
+		if err != nil {
+			log.Err(err).Msg("Failed to get guild child portals")
+			mautrix.MUnknown.WithMessage("failed to get child portals: %v", err).Write(w)
+			return
+		}
+		portals = append(portals, child)
+		portals = append(portals, grandchildren...)
+	}
+	for _, portal := range slices.Backward(portals) {
+		p.connector.Bridge.QueueRemoteEvent(login, &simplevent.ChatDelete{
+			EventMeta: simplevent.EventMeta{
+				Type:      bridgev2.RemoteEventChatDelete,
+				PortalKey: portal.PortalKey,
+			},
+			OnlyForMe: true,
+		})
+	}
 
-	log.Info().
-		Int("deleted_portals", len(deletingPortals)).
-		Msg("Finished unbridging")
+	log.Info().Int("portal_count", len(portals)).Msg("Queued guild portal deletions")
 	exhttp.WriteJSONResponse(w, 200, map[string]any{
-		"success":         true,
-		"deleted_portals": len(deletingPortals),
+		"success": true,
 	})
 }

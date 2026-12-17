@@ -281,7 +281,7 @@ const forwardTemplateHTML = `<blockquote>
 </blockquote>`
 
 const msgInteractionTemplateHTML = `<blockquote>
-<a href="https://matrix.to/#/%s">%s</a> used <font color="#3771bb">/%s</font>
+<a href="%s">%s</a> used <font color="#3771bb">/%s</font>
 </blockquote>`
 
 const msgComponentTemplateHTML = `<p>This message contains interactive elements. Use the Discord app to interact with the message.</p>`
@@ -390,7 +390,12 @@ func (mc *MessageConverter) renderDiscordTextMessage(ctx context.Context, intent
 		ghost, err := mc.Bridge.GetGhostByID(ctx, discordid.MakeUserID(msg.Interaction.User.ID))
 		// TODO(skip): Try doing ghost.UpdateInfoIfNecessary.
 		if err == nil {
-			htmlParts = append(htmlParts, fmt.Sprintf(msgInteractionTemplateHTML, ghost.Intent.GetMXID(), ghost.Name, msg.Interaction.Name))
+			htmlParts = append(htmlParts, fmt.Sprintf(
+				msgInteractionTemplateHTML,
+				html.EscapeString(ghost.Intent.GetMXID().URI().MatrixToURL()),
+				html.EscapeString(ghost.Name),
+				html.EscapeString(msg.Interaction.Name),
+			))
 		} else {
 			log.Err(err).Msg("Couldn't get ghost by ID while bridging interaction")
 		}
@@ -451,14 +456,32 @@ func (mc *MessageConverter) renderDiscordTextMessage(ctx context.Context, intent
 	}
 
 	content := format.HTMLToContent(fullHTML)
+	content.Mentions = mc.discordMentions(msg, source)
 	content.BeeperLinkPreviews = previews
 
 	return &bridgev2.ConvertedMessagePart{Type: event.EventMessage, Content: &content}
 }
 
+func (mc *MessageConverter) discordMentions(msg *discordgo.Message, source *bridgev2.UserLogin) *event.Mentions {
+	mentions := &event.Mentions{}
+	for _, user := range msg.Mentions {
+		if user == nil {
+			continue
+		}
+		if user.ID == discordid.ParseUserLoginID(source.ID) {
+			mentions.Add(source.UserMXID)
+		} else if ul := mc.Bridge.GetCachedUserLoginByID(discordid.MakeUserLoginID(user.ID)); ul != nil {
+			mentions.Add(ul.UserMXID)
+		} else {
+			mentions.Add(mc.Bridge.Matrix.FormatGhostMXID(discordid.MakeUserID(user.ID)))
+		}
+	}
+	return mentions
+}
+
 var errForwardedPortalNotFound = errors.New("containing portal for forwarded message doesn't exist")
 
-func (mc *MessageConverter) forwardedMessageOrigLink(ctx context.Context, source *bridgev2.UserLogin, msg *discordgo.Message, msgTSText string) (string, error) {
+func (mc *MessageConverter) forwardedMessageOrigLink(ctx context.Context, portal *bridgev2.Portal, source *bridgev2.UserLogin, msg *discordgo.Message, msgTSText string) (string, error) {
 	router, ok := source.Client.(router.Router)
 	if !ok {
 		return "", fmt.Errorf("network api can't route") // impossible?
@@ -472,7 +495,7 @@ func (mc *MessageConverter) forwardedMessageOrigLink(ctx context.Context, source
 	if err != nil {
 		return "", fmt.Errorf("couldn't get containing portal for forwarded message: %w", err)
 	}
-	if forwardedFromPortal == nil {
+	if forwardedFromPortal == nil || (forwardedFromPortal.Receiver != "" && forwardedFromPortal.Receiver != portal.Receiver) {
 		return "", errForwardedPortalNotFound
 	}
 
@@ -486,7 +509,7 @@ func (mc *MessageConverter) forwardedMessageOrigLink(ctx context.Context, source
 		return fmt.Sprintf(
 			`<a href="%s">%s • %s</a>`,
 			forwardedFromPortal.MXID.EventURI(origMessage.MXID, mc.Bridge.Matrix.ServerName()),
-			forwardedFromPortal.Name,
+			html.EscapeString(forwardedFromPortal.Name),
 			msgTSText,
 		), nil
 	}
@@ -497,12 +520,12 @@ func (mc *MessageConverter) forwardedMessageOrigLink(ctx context.Context, source
 		return fmt.Sprintf(
 			`<a href="%s">%s</a> • %s`,
 			forwardedFromPortal.MXID.URI(mc.Bridge.Matrix.ServerName()),
-			forwardedFromPortal.Name,
+			html.EscapeString(forwardedFromPortal.Name),
 			msgTSText,
 		), nil
 	} else if forwardedFromPortal.Name != "" {
 		// We only have the name of the portal.
-		return fmt.Sprintf("%s • %s", forwardedFromPortal.Name, msgTSText), nil
+		return fmt.Sprintf("%s • %s", html.EscapeString(forwardedFromPortal.Name), msgTSText), nil
 	}
 
 	// Give up if we don't have the message nor any portal information.
@@ -517,7 +540,7 @@ func (mc *MessageConverter) forwardedMessageHTMLPart(ctx context.Context, portal
 		forwardedHTML = mc.renderDiscordMarkdownOnlyHTMLNoUnwrap(ctx, portal, source, snapshot.Content, true)
 	}
 	msgTSText := snapshot.Timestamp.Format("2006-01-02 15:04 MST")
-	origLink, err := mc.forwardedMessageOrigLink(ctx, source, msg, msgTSText)
+	origLink, err := mc.forwardedMessageOrigLink(ctx, portal, source, msg, msgTSText)
 	if errors.Is(err, errForwardedPortalNotFound) {
 		log.Debug().Msg("Forwarded message is from a channel without a portal, linking to Discord")
 		ref := msg.MessageReference
@@ -882,7 +905,7 @@ func (mc *MessageConverter) renderDiscordRichEmbed(ctx context.Context, source *
 		} else {
 			formattedTime = parsedTS.Format(discordTimestampStyle('F').Format())
 		}
-		embedDateHTML = fmt.Sprintf(embedHTMLDate, embed.Timestamp, formattedTime)
+		embedDateHTML = fmt.Sprintf(embedHTMLDate, html.EscapeString(embed.Timestamp), html.EscapeString(formattedTime))
 	}
 
 	if embed.Footer != nil {

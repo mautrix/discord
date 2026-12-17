@@ -295,7 +295,7 @@ func (r *discordTagHTMLRenderer) renderDiscordMention(w util.BufWriter, source [
 		discordUserID := strconv.FormatInt(node.id, 10)
 		bridge := node.portal.Bridge
 
-		if ghost, _ := bridge.GetGhostByID(node.ctx, discordid.MakeUserID(discordUserID)); ghost != nil {
+		if ghost, _ := bridge.GetExistingGhostByID(node.ctx, discordid.MakeUserID(discordUserID)); ghost != nil {
 			// TODO: Provide some kind of config option for this in the future.
 			// msgconv being in its own package means we can't just reach into
 			// the config. For now, avoid.
@@ -305,6 +305,8 @@ func (r *discordTagHTMLRenderer) renderDiscordMention(w util.BufWriter, source [
 			// }
 			mxid = ghost.Intent.GetMXID()
 			name = ghost.Name
+		} else {
+			mxid = bridge.Matrix.FormatGhostMXID(discordid.MakeUserID(discordUserID))
 		}
 		if discordUserID == discordid.ParseUserLoginID(node.source.ID) {
 			// Mentioning ourselves.
@@ -351,11 +353,11 @@ func (r *discordTagHTMLRenderer) renderDiscordMention(w util.BufWriter, source [
 			r, err = rtr.Route(node.ctx, mentionedChannelID)
 
 			if err == nil && !r.Uncertain {
-				if portal, _ := node.portal.Bridge.GetExistingPortalByKey(node.ctx, r.PortalKey); portal != nil {
+				if portal, _ := node.portal.Bridge.GetExistingPortalByKey(node.ctx, r.PortalKey); portal != nil && (portal.Receiver == "" || portal.Receiver == node.portal.Receiver) {
 					if portal.MXID != "" {
 						_, _ = fmt.Fprintf(w, `<a href="%s">%s</a>`, portal.MXID.URI(portal.Bridge.Matrix.ServerName()).MatrixToURL(), html.EscapeString(portal.Name))
 					} else {
-						_, _ = w.WriteString(portal.Name)
+						_, _ = w.WriteString(html.EscapeString(portal.Name))
 					}
 					return
 				}
@@ -392,12 +394,13 @@ func (r *discordTagHTMLRenderer) renderDiscordMention(w util.BufWriter, source [
 		fullRFC := ts.Format(fullDatetimeFormat)
 		fullHumanReadable := ts.Format(discordTimestampStyle('F').Format())
 		_, _ = fmt.Fprintf(w, `<time title="%s" datetime="%s" data-discord-style="%c"><strong>%s</strong></time>`, fullHumanReadable, fullRFC, node.style, formatted)
+		return
 	}
 	stringifiable, ok := n.(fmt.Stringer)
 	if ok {
-		_, _ = w.WriteString(stringifiable.String())
+		_, _ = w.WriteString(html.EscapeString(stringifiable.String()))
 	} else {
-		_, _ = w.Write(source)
+		_, _ = w.Write(util.EscapeHTML(source))
 	}
 	return
 }

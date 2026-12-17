@@ -935,14 +935,16 @@ func (d *DiscordClient) setGuildBridged(guildID string, bridged bool) (wasBridge
 	defer d.bridgedGuildsLock.Unlock()
 	meta := d.userLoginMetadata()
 	_, wasBridged = meta.BridgedGuildIDs[guildID]
-	if bridged {
-		if meta.BridgedGuildIDs == nil {
-			meta.BridgedGuildIDs = map[string]bool{}
-		}
-		meta.BridgedGuildIDs[guildID] = true
-	} else {
-		delete(meta.BridgedGuildIDs, guildID)
+	guildIDs := maps.Clone(meta.BridgedGuildIDs)
+	if guildIDs == nil {
+		guildIDs = map[string]bool{}
 	}
+	if bridged {
+		guildIDs[guildID] = true
+	} else {
+		delete(guildIDs, guildID)
+	}
+	meta.BridgedGuildIDs = guildIDs
 	return
 }
 

@@ -24,6 +24,7 @@ import (
 )
 
 const attachmentCacheLife = 5 * time.Minute
+const attachmentCacheMaxSize = 16384
 
 type attachmentCacheEntry struct {
 	Expiry time.Time
@@ -40,8 +41,6 @@ type attachmentCache struct {
 	sync.RWMutex
 	cache map[discordid.MediaInfoV1]attachmentCacheEntry
 }
-
-// TODO(skip): The cache grows in an unbounded fashion.
 
 func NewAttachmentCache() *attachmentCache {
 	return &attachmentCache{
@@ -87,5 +86,22 @@ func (ac *attachmentCache) Insert(info *discordid.MediaInfo, url string) {
 		return
 	}
 
+	if _, ok := ac.cache[key]; !ok && len(ac.cache) >= attachmentCacheMaxSize {
+		ac.evict()
+	}
 	ac.cache[key] = entry
+}
+
+func (ac *attachmentCache) evict() {
+	for key, entry := range ac.cache {
+		if entry.IsExpired() {
+			delete(ac.cache, key)
+		}
+	}
+	for key := range ac.cache {
+		if len(ac.cache) < attachmentCacheMaxSize {
+			break
+		}
+		delete(ac.cache, key)
+	}
 }

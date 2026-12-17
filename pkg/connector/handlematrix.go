@@ -183,6 +183,9 @@ func (d *DiscordClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.M
 		sentMsg, err = d.Session.ChannelMessageSendComplex(channelID, imageReq, refererOpt, discordgo.WithContext(ctx))
 	}
 	if err != nil {
+		if captchaErr, ok := d.captchaSendError(ctx, err, func() { msg.RemovePending(txnID) }); ok {
+			return nil, captchaErr
+		}
 		var restErr *discordgo.RESTError
 		if errors.As(err, &restErr) {
 			msg.RemovePending(txnID)

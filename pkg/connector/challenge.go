@@ -97,6 +97,7 @@ func newPendingCaptcha(restErr *discordgo.RESTError, captcha *discordauth.Captch
 	}
 	header := req.Header.Clone()
 	header.Del("Authorization")
+	header.Del("Cookie")
 	return &pendingCaptcha{
 		captcha: captcha,
 		method:  req.Method,
@@ -126,16 +127,20 @@ func (d *DiscordClient) captchaSendError(ctx context.Context, err error, discard
 }
 
 func (d *DiscordClient) setPendingCaptcha(ctx context.Context, pc *pendingCaptcha) {
-	log := pc.captcha.LogContext(zerolog.Ctx(ctx).With()).Logger()
-	log.Info().
-		Str("method", pc.method).
-		Str("endpoint", redactDiscordRESTPath(pc.url)).
-		Msg("Keeping CAPTCHA challenge until the user solves it")
 	if prev := d.captchaChallenge.Swap(pc); prev != nil {
 		prev.discard()
 	} else {
 		d.sendCurrentState(ctx)
 	}
+	d.expirePendingCaptcha(ctx, pc)
+}
+
+func (d *DiscordClient) expirePendingCaptcha(ctx context.Context, pc *pendingCaptcha) {
+	log := pc.captcha.LogContext(zerolog.Ctx(ctx).With()).Logger()
+	log.Info().
+		Str("method", pc.method).
+		Str("endpoint", redactDiscordRESTPath(pc.url)).
+		Msg("Keeping CAPTCHA challenge until the user solves it")
 	time.AfterFunc(pendingCaptchaTTL, func() {
 		if d.clearPendingCaptcha(pc) {
 			d.UserLogin.Log.Info().Msg("Pending CAPTCHA challenge expired")
@@ -213,9 +218,16 @@ func (cc *CaptchaChallenge) SubmitCookies(ctx context.Context, cookies map[strin
 		if next, readErr := newPendingCaptcha(restErr, captcha); readErr == nil {
 			log.Info().Msg("Discord presented another CAPTCHA after retrying")
 			next.discarded = pc.discarded
-			cc.client.setPendingCaptcha(ctx, next)
-			cc.pending = next
-			return captchaStep(ctx, captcha)
+			if cc.client.captchaChallenge.CompareAndSwap(nil, next) {
+				cc.client.expirePendingCaptcha(ctx, next)
+				cc.pending = next
+				return captchaStep(ctx, captcha)
+			}
+			next.discard()
+			if cc.pending = cc.client.captchaChallenge.Load(); cc.pending != nil {
+				return captchaStep(ctx, cc.pending.captcha)
+			}
+			return cc.completeStep(msgStepChallengeRetryFailedInstructions), nil
 		}
 	}
 	cc.client.sendCurrentState(ctx)

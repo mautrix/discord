@@ -623,8 +623,18 @@ func (d *DiscordClient) handleChannelUpdate(ctx context.Context, upd *discordgo.
 		return fmt.Errorf("failed to look up existing channel: %w", err)
 	}
 	if portal == nil {
-		// Don't bridge updates for channels we haven't actually bridged.
+		if upd.GuildID != "" && d.shouldBridgeChannel(ctx, upd.Channel) {
+			log.Debug().Msg("Guild channel became visible, bridging it")
+			d.bridgeGuildChannel(ctx, upd.Channel)
+		}
 		return nil
+	}
+	if upd.GuildID != "" && upd.Type != discordgo.ChannelTypeGuildCategory {
+		perms, err := d.Session.State.UserChannelPermissions(d.Session.State.User.ID, upd.ID)
+		if err == nil && perms&discordgo.PermissionViewChannel == 0 {
+			log.Debug().Msg("Ignoring update for guild channel that is no longer visible")
+			return nil
+		}
 	}
 
 	ts := time.Now()

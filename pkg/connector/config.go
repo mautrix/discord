@@ -64,8 +64,8 @@ type Config struct {
 	ProxyLoginMachine    bool `yaml:"proxy_login_machine"`
 	ProxyLoginRemoteAuth bool `yaml:"proxy_login_remoteauth"`
 
-	// ProxyMedia controls whether avatar, icon, and attachment downloads also
-	// go through the proxy. The gateway websocket and REST API always use it.
+	// ProxyMedia controls whether avatar, icon, and attachment downloads/uploads
+	// also go through the proxy. The gateway websocket and REST API always use it.
 	ProxyMedia       bool `yaml:"proxy_media"`
 	ProxyDirectMedia bool `yaml:"proxy_direct_media"`
 

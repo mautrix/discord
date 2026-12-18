@@ -121,7 +121,10 @@ func (mc *MessageConverter) ReuploadMedia(
 	allowEncryption bool,
 ) (*ReuploadedAttachment, error) {
 	sess := ctx.Value(contextKeyDiscordClient).(*discordgo.Session)
-	httpClient := sess.Client
+	httpClient, _ := ctx.Value(contextKeyMediaHTTPClient).(*http.Client)
+	if httpClient == nil {
+		httpClient = sess.Client
+	}
 	intent := ctx.Value(contextKeyIntent).(bridgev2.MatrixAPI)
 	var roomID id.RoomID
 	if allowEncryption {

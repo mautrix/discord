@@ -21,7 +21,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"slices"
 	"strings"
 
 	"github.com/bwmarrin/discordgo"
@@ -420,34 +419,16 @@ func (p *ProvisioningAPI) unbridgeGuild(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 
-	children, err := p.connector.Bridge.GetChildPortals(ctx, portalKey)
-	if err != nil {
-		log.Err(err).Msg("Failed to get guild child portals")
-		mautrix.MUnknown.WithMessage("failed to get child portals: %v", err).Write(w)
-		return
-	}
-	portals := []*bridgev2.Portal{guildPortal}
-	for _, child := range children {
-		grandchildren, err := p.connector.Bridge.GetChildPortals(ctx, child.PortalKey)
-		if err != nil {
-			log.Err(err).Msg("Failed to get guild child portals")
-			mautrix.MUnknown.WithMessage("failed to get child portals: %v", err).Write(w)
-			return
-		}
-		portals = append(portals, child)
-		portals = append(portals, grandchildren...)
-	}
-	for _, portal := range slices.Backward(portals) {
-		p.connector.Bridge.QueueRemoteEvent(login, &simplevent.ChatDelete{
-			EventMeta: simplevent.EventMeta{
-				Type:      bridgev2.RemoteEventChatDelete,
-				PortalKey: portal.PortalKey,
-			},
-			OnlyForMe: true,
-		})
-	}
+	p.connector.Bridge.QueueRemoteEvent(login, &simplevent.ChatDelete{
+		EventMeta: simplevent.EventMeta{
+			Type:      bridgev2.RemoteEventChatDelete,
+			PortalKey: guildPortal.PortalKey,
+		},
+		OnlyForMe: true,
+		Children:  true,
+	})
 
-	log.Info().Int("portal_count", len(portals)).Msg("Queued guild portal deletions")
+	log.Info().Msg("Queued guild portal deletion")
 	exhttp.WriteJSONResponse(w, 200, map[string]any{
 		"success": true,
 	})

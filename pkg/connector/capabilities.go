@@ -61,6 +61,7 @@ var DiscordGeneralCaps = &bridgev2.NetworkGeneralCapabilities{
 				Participants:    bridgev2.GroupFieldCapability{Allowed: true, Required: true, MinLength: 1, MaxLength: 9},
 			},
 		},
+		ProfileUpdate: true,
 	},
 }
 

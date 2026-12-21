@@ -69,7 +69,7 @@ func (d *DiscordConnector) GetCapabilities() *bridgev2.NetworkGeneralCapabilitie
 }
 
 func (d *DiscordConnector) GetBridgeInfoVersion() (info, caps int) {
-	return 1, 8
+	return 1, 9
 }
 
 /*func supportedIfFFmpeg() event.CapabilitySupportLevel {
@@ -80,7 +80,7 @@ func (d *DiscordConnector) GetBridgeInfoVersion() (info, caps int) {
 }*/
 
 func capID() string {
-	base := "fi.mau.discord.capabilities.2026_11_30"
+	base := "fi.mau.discord.capabilities.2026_12_16"
 	if ffmpeg.Supported() {
 		return base + "+ffmpeg"
 	}
@@ -121,6 +121,8 @@ var discordCaps = &event.RoomFeatures{
 	Edit:     event.CapLevelFullySupported,
 	Delete:   event.CapLevelFullySupported,
 
+	PollResultsAPI: true,
+
 	MarkAsUnread: true,
 
 	Formatting: event.FormattingFeatureMap{
@@ -141,6 +143,8 @@ var discordCaps = &event.RoomFeatures{
 		event.FmtListStart:          event.CapLevelFullySupported,
 		event.FmtListJumpValue:      event.CapLevelUnsupported,
 		event.FmtCustomEmoji:        event.CapLevelUnsupported, // TODO: Support.
+		event.FmtSpoiler:            event.CapLevelFullySupported,
+		event.FmtSpoilerReason:      event.CapLevelPartialSupport,
 	},
 	File: event.FileFeatureMap{
 		event.MsgImage: {

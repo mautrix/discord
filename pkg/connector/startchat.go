@@ -76,7 +76,7 @@ func (d *DiscordClient) ResolveIdentifier(ctx context.Context, identifier string
 		return nil, err
 	}
 	if createChat {
-		resp.Chat, err = d.CreateChatWithGhost(ctx, resp.Ghost)
+		resp.Chat, err = d.createChatWithGhost(ctx, resp.Ghost, user)
 		if err != nil {
 			return nil, err
 		}
@@ -85,6 +85,10 @@ func (d *DiscordClient) ResolveIdentifier(ctx context.Context, identifier string
 }
 
 func (d *DiscordClient) CreateChatWithGhost(ctx context.Context, ghost *bridgev2.Ghost) (*bridgev2.CreateChatResponse, error) {
+	return d.createChatWithGhost(ctx, ghost, nil)
+}
+
+func (d *DiscordClient) createChatWithGhost(ctx context.Context, ghost *bridgev2.Ghost, resolvedUser *discordgo.User) (*bridgev2.CreateChatResponse, error) {
 	if d.Session == nil {
 		return nil, bridgev2.ErrNotLoggedIn
 	}
@@ -92,6 +96,9 @@ func (d *DiscordClient) CreateChatWithGhost(ctx context.Context, ghost *bridgev2
 	userID := discordid.ParseUserID(ghost.ID)
 	ch := d.dmChannelForUserID(userID)
 	if ch == nil {
+		if !d.canDMStranger(ctx, userID, resolvedUser, nil, strangerDMCreateLogs) {
+			return nil, bridgev2.RespError(mautrix.MForbidden.WithMessage(cannotDMStrangerMessage)).WithInternalError(errCannotDMStranger)
+		}
 		var err error
 		ch, err = d.Session.UserChannelCreate(userID, discordgo.WithContext(ctx))
 		if err != nil {
@@ -252,12 +259,32 @@ func (d *DiscordClient) knownUserWithUsername(ctx context.Context, username stri
 	if username == "" {
 		return nil
 	}
+
+	var selfID string
+	if d.UserLogin != nil {
+		selfID = discordid.ParseUserLoginID(d.UserLogin.ID)
+	}
+
+	var best *discordgo.User
+	bestScore := 0
 	for _, user := range d.knownUsers(ctx) {
-		if strings.EqualFold(user.String(), username) || strings.EqualFold(user.Username, username) {
-			return user
+		if user == nil || user.ID == selfID {
+			continue
+		}
+		score := matchDiscordUsername(user, username)
+		if betterUsernameMatch(user, score, best, bestScore) {
+			best = user
+			bestScore = score
 		}
 	}
-	return nil
+	if bestScore == 2 {
+		return best
+	}
+
+	if cached, cachedScore := d.userCache.FindByUsername(username, selfID); cachedScore > bestScore {
+		return cached
+	}
+	return best
 }
 
 func (d *DiscordClient) friendIDs() []string {
@@ -285,8 +312,10 @@ func (d *DiscordClient) friends(ctx context.Context) []*discordgo.User {
 }
 
 func (d *DiscordClient) knownUsers(ctx context.Context) []*discordgo.User {
-	selfID := discordid.ParseUserLoginID(d.UserLogin.ID)
-	seen := map[string]struct{}{selfID: {}}
+	seen := map[string]struct{}{}
+	if d.UserLogin != nil {
+		seen[discordid.ParseUserLoginID(d.UserLogin.ID)] = struct{}{}
+	}
 	var users []*discordgo.User
 	add := func(user *discordgo.User) {
 		if user == nil || user.ID == "" {
@@ -303,13 +332,57 @@ func (d *DiscordClient) knownUsers(ctx context.Context) []*discordgo.User {
 		add(user)
 	}
 
-	d.Session.State.RLock()
-	for _, ch := range d.Session.State.PrivateChannels {
-		for _, recipient := range ch.Recipients {
-			add(recipient)
+	var privateRecipientIDs []string
+	if d.Session != nil && d.Session.State != nil {
+		d.Session.State.RLock()
+		for _, ch := range d.Session.State.PrivateChannels {
+			if ch == nil {
+				continue
+			}
+			for _, recipient := range ch.Recipients {
+				if recipient == nil || recipient.ID == "" {
+					continue
+				}
+				if _, ok := seen[recipient.ID]; !ok {
+					privateRecipientIDs = append(privateRecipientIDs, recipient.ID)
+				}
+			}
+		}
+		d.Session.State.RUnlock()
+	}
+
+	var uncachedIDs map[string]struct{}
+	for _, id := range privateRecipientIDs {
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		if cached := d.userCache.Get(id); cached != nil {
+			add(cached)
+		} else {
+			if uncachedIDs == nil {
+				uncachedIDs = map[string]struct{}{}
+			}
+			uncachedIDs[id] = struct{}{}
 		}
 	}
-	d.Session.State.RUnlock()
+
+	if len(uncachedIDs) > 0 && d.Session != nil && d.Session.State != nil {
+		d.Session.State.RLock()
+		for _, ch := range d.Session.State.PrivateChannels {
+			if ch == nil {
+				continue
+			}
+			for _, recipient := range ch.Recipients {
+				if recipient == nil {
+					continue
+				}
+				if _, want := uncachedIDs[recipient.ID]; want {
+					add(cloneUser(recipient))
+				}
+			}
+		}
+		d.Session.State.RUnlock()
+	}
 
 	return users
 }

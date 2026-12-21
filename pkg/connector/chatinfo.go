@@ -107,24 +107,22 @@ func (d *DiscordClient) makeAvatarForChannel(ctx context.Context, ch *discordgo.
 }
 
 func (d *DiscordClient) getPrivateChannelMemberList(ch *discordgo.Channel) bridgev2.ChatMemberList {
-	var members bridgev2.ChatMemberList
-	members.IsFull = true
-	members.MemberMap = make(bridgev2.ChatMemberMap, len(ch.Recipients))
-
-	if len(ch.Recipients) > 0 {
-		selfEventSender := d.selfEventSender()
-
-		// Private channels' array of participants doesn't include ourselves,
-		// so inject ourselves as a member.
-		members.MemberMap[selfEventSender.Sender] = bridgev2.ChatMember{EventSender: selfEventSender}
-
-		for _, recipient := range ch.Recipients {
-			sender := d.makeEventSender(recipient)
-			members.MemberMap[sender.Sender] = bridgev2.ChatMember{EventSender: sender}
-		}
-
-		members.TotalMemberCount = len(ch.Recipients)
+	selfEventSender := d.selfEventSender()
+	members := bridgev2.ChatMemberList{
+		IsFull:    true,
+		MemberMap: make(bridgev2.ChatMemberMap, len(ch.Recipients)+1),
 	}
+
+	// Private channels' array of participants doesn't include ourselves,
+	// so inject ourselves as a member.
+	members.MemberMap[selfEventSender.Sender] = bridgev2.ChatMember{EventSender: selfEventSender}
+
+	for _, recipient := range ch.Recipients {
+		sender := d.makeEventSender(recipient)
+		members.MemberMap[sender.Sender] = bridgev2.ChatMember{EventSender: sender}
+	}
+
+	members.TotalMemberCount = len(members.MemberMap)
 
 	return members
 }

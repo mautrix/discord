@@ -935,14 +935,16 @@ func (d *DiscordClient) setGuildBridged(guildID string, bridged bool) (wasBridge
 	defer d.bridgedGuildsLock.Unlock()
 	meta := d.userLoginMetadata()
 	_, wasBridged = meta.BridgedGuildIDs[guildID]
-	if bridged {
-		if meta.BridgedGuildIDs == nil {
-			meta.BridgedGuildIDs = map[string]bool{}
-		}
-		meta.BridgedGuildIDs[guildID] = true
-	} else {
-		delete(meta.BridgedGuildIDs, guildID)
+	guildIDs := maps.Clone(meta.BridgedGuildIDs)
+	if guildIDs == nil {
+		guildIDs = map[string]bool{}
 	}
+	if bridged {
+		guildIDs[guildID] = true
+	} else {
+		delete(guildIDs, guildID)
+	}
+	meta.BridgedGuildIDs = guildIDs
 	return
 }
 
@@ -1520,7 +1522,7 @@ func dmChannelRecipientID(ch *discordgo.Channel) *string {
 	if ch.Type != discordgo.ChannelTypeDM {
 		return nil
 	}
-	if len(ch.Recipients) != 1 {
+	if len(ch.Recipients) != 1 || ch.Recipients[0] == nil {
 		return nil
 	}
 
@@ -1640,7 +1642,7 @@ func (d *DiscordClient) dmChannelForUserID(userID string) *discordgo.Channel {
 	defer d.Session.State.RUnlock()
 
 	for _, ch := range d.Session.State.PrivateChannels {
-		if len(ch.Recipients) == 1 && ch.Recipients[0].ID == userID {
+		if ch != nil && ch.Type == discordgo.ChannelTypeDM && len(ch.Recipients) == 1 && ch.Recipients[0] != nil && ch.Recipients[0].ID == userID {
 			return ch
 		}
 	}

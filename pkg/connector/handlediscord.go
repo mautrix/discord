@@ -89,6 +89,10 @@ func (m *DiscordMessage) ConvertEdit(
 		Str("action", "convert discord edit").Logger()
 	ctx = log.WithContext(ctx)
 
+	if m.Data.Poll != nil {
+		return nil, fmt.Errorf("%w (poll messages can't be edited)", bridgev2.ErrIgnoringRemoteEvent)
+	}
+
 	newMeta := discordid.NewMessageMetadata(m.Data)
 	var lastEditTS time.Time
 	for _, part := range existingParts {
@@ -816,6 +820,9 @@ func (d *DiscordClient) handleRecipientRemove(ctx context.Context, evt *discordg
 }
 
 func (d *DiscordClient) handleGuildMemberJoinMessage(ctx context.Context, msg *discordgo.Message, route *router.Route) {
+	if d.connector.Bridge.GetCachedUserLoginByID(discordid.MakeUserLoginID(msg.Author.ID)) != nil {
+		return
+	}
 	ts := msg.Timestamp
 	if ts.IsZero() {
 		ts = time.Now()
@@ -1282,6 +1289,9 @@ func (d *DiscordClient) handleDiscordEvent(rawEvt any) {
 	case *discordgo.ChannelUpdate:
 		bridged, _ := d.channelIsBridged(ctx, evt.ID)
 		if !bridged {
+			return
+		}
+		if evt.GuildID != "" && (!d.guildIsBridged(evt.GuildID) || !d.canSeeGuildChannel(ctx, evt.Channel)) {
 			return
 		}
 		err := d.handleChannelUpdate(ctx, evt)

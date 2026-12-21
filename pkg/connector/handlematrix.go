@@ -213,6 +213,79 @@ var (
 	errNotInPost                 = errors.New("messages in forum channels must be in a post")
 )
 
+const cannotDMStrangerMessage = "You can't message users who aren't on your friends list. To continue, use the Discord app to chat or add them as a friend."
+
+type strangerDMLogMessages struct {
+	allowMessageRequest string
+	allowUnimpeded      string
+	prevent             string
+}
+
+var (
+	strangerDMSendLogs = strangerDMLogMessages{
+		allowMessageRequest: "Allowing direct message send to a non-friend: channel is an incoming message request",
+		allowUnimpeded:      "Allowing direct message send to a stranger: account vitals are unimpeded",
+		prevent:             "Preventing direct message send to a stranger",
+	}
+	strangerDMCreateLogs = strangerDMLogMessages{
+		allowUnimpeded: "Allowing direct message creation to a stranger: account vitals are unimpeded",
+		prevent:        "Preventing direct message creation to a stranger",
+	}
+)
+
+func (d *DiscordClient) canDMStranger(ctx context.Context, userID string, resolvedUser *discordgo.User, destCh *discordgo.Channel, logs strangerDMLogMessages) bool {
+	if !d.connector.Config.ForbidDMingStrangersEnabled() {
+		return true
+	}
+
+	rel := d.relationshipWithUserID(userID)
+	if rel != nil && rel.Type == discordgo.RelationshipFriend {
+		return true
+	}
+
+	user := resolvedUser
+	if user == nil {
+		user = d.userCache.Get(userID)
+	}
+	if user != nil && user.Bot {
+		return true
+	}
+
+	log := zerolog.Ctx(ctx)
+	loggedRelType := "none"
+	if rel != nil {
+		loggedRelType = readableRelationshipType(rel.Type)
+	}
+
+	if destCh != nil && d.connector.Config.AllowRepliesToMessageRequestsEnabled() && channelIsOrWasMessageRequest(destCh) {
+		log.Info().
+			Str("relationship_type", loggedRelType).
+			Bool("is_message_request", destCh.IsMessageRequest).
+			Msg(logs.allowMessageRequest)
+		return true
+	}
+
+	vitals := d.peekVitals()
+	standingKnown := !d.connector.Config.ReportScrubbedAccountStanding || (vitals != nil && vitals.Safety != nil)
+	if d.connector.Config.AllowDMingStrangersWhenUnimpeded && standingKnown && vitals.Unimpeded() {
+		log.Info().
+			Str("relationship_type", loggedRelType).
+			Msg(logs.allowUnimpeded)
+		return true
+	}
+
+	if user == nil {
+		if resolved := d.userCache.Resolve(ctx, userID); resolved != nil && resolved.Bot {
+			return true
+		}
+	}
+
+	log.Info().
+		Str("relationship_type", loggedRelType).
+		Msg(logs.prevent)
+	return false
+}
+
 func (d *DiscordClient) screenOutgoingMessage(ctx context.Context, destCh *discordgo.Channel) error {
 	log := zerolog.Ctx(ctx)
 
@@ -226,44 +299,13 @@ func (d *DiscordClient) screenOutgoingMessage(ctx context.Context, destCh *disco
 	}
 
 	if d.connector.Config.ForbidDMingStrangersEnabled() {
-		dmRecipID := dmChannelRecipientID(destCh)
-		if dmRecipID != nil {
-			rel := d.relationshipWithUserID(*dmRecipID)
-			friendsWithDMRecip := rel != nil && rel.Type == discordgo.RelationshipFriend
-
-			dmRecip := d.userCache.Resolve(ctx, *dmRecipID)
-
-			if dmRecip != nil && !dmRecip.Bot && !friendsWithDMRecip {
-				loggedRelType := "none"
-				if rel != nil {
-					loggedRelType = readableRelationshipType(rel.Type)
-				}
-
-				if d.connector.Config.AllowRepliesToMessageRequestsEnabled() && channelIsOrWasMessageRequest(destCh) {
-					log.Info().
-						Str("relationship_type", loggedRelType).
-						Bool("is_message_request", destCh.IsMessageRequest).
-						Msg("Allowing direct message send to a non-friend: channel is an incoming message request")
-					return nil
-				}
-
-				vitals := d.peekVitals()
-				standingKnown := !d.connector.Config.ReportScrubbedAccountStanding || (vitals != nil && vitals.Safety != nil)
-				if d.connector.Config.AllowDMingStrangersWhenUnimpeded && standingKnown && vitals.Unimpeded() {
-					log.Info().
-						Str("relationship_type", loggedRelType).
-						Msg("Allowing direct message send to a stranger: account vitals are unimpeded")
-					return nil
-				}
-
-				log.Info().
-					Str("relationship_type", loggedRelType).
-					Msg("Preventing direct message send to a stranger")
-
+		if dmRecipID := dmChannelRecipientID(destCh); dmRecipID != nil {
+			if dmRecip := d.userCache.Resolve(ctx, *dmRecipID); dmRecip != nil &&
+				!d.canDMStranger(ctx, *dmRecipID, dmRecip, destCh, strangerDMSendLogs) {
 				return bridgev2.WrapErrorInStatus(errCannotDMStranger).
 					WithStatus(event.MessageStatusFail).
 					WithIsCertain(true).
-					WithMessage("You can't message users who aren't on your friends list. To continue, use the Discord app to chat or add them as a friend.").
+					WithMessage(cannotDMStrangerMessage).
 					WithSendNotice(true)
 			}
 		}

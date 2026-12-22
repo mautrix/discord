@@ -92,6 +92,8 @@ type DiscordClient struct {
 	vitals    *vitals
 	safetyHub *discordgo.SafetyHub // last fetched safety hub information when permitted
 
+	saveLock      sync.Mutex
+	tokenLock     sync.Mutex
 	checkingToken atomic.Bool
 }
 
@@ -133,6 +135,9 @@ func (d *DiscordConnector) LoadUserLogin(ctx context.Context, login *bridgev2.Us
 				return
 			}
 			if cl.connector.proxyConfigured() && !cl.updateProxy(cl.connector.Bridge.BackgroundCtx, "reconnect") {
+				if cl.stopConnecting.Load() == nil {
+					return
+				}
 				// Failed to update the proxy. Continue reconnecting via the
 				// last good proxy, but report the failure.
 				cl.UserLogin.BridgeState.Send(status.BridgeState{
@@ -237,6 +242,13 @@ func (d *DiscordClient) sendCurrentState(ctx context.Context) {
 		log.Err(err).Msg("Failed to compute vitals info map, omitting from bridge state")
 	}
 
+	d.tokenLock.Lock()
+	defer d.tokenLock.Unlock()
+
+	if d.stopConnecting.Load() == nil || !d.hasTokenLocked() {
+		return
+	}
+
 	if vitals.RequiresUserIntervention() {
 		d.UserLogin.BridgeState.Send(status.BridgeState{
 			StateEvent: status.StateBadCredentials,
@@ -267,37 +279,59 @@ func gatewayRetryDelay(retryCount int) time.Duration {
 }
 
 // tokenInvalidated responds to Discord invalidating our token.
-func (d *DiscordClient) tokenInvalidated(ctx context.Context, circumstance string) {
-	log := zerolog.Ctx(ctx)
-	log.Info().Msg("Invalidating user login")
+func (d *DiscordClient) tokenInvalidated(ctx context.Context, circumstance string) bool {
+	d.saveLock.Lock()
+	defer d.saveLock.Unlock()
 
+	d.tokenLock.Lock()
+	if d.stopConnecting.Load() == nil || !d.hasTokenLocked() {
+		d.tokenLock.Unlock()
+		return false
+	}
+	stopConnecting := d.stopConnecting.Swap(nil)
+	d.gatewayReady.Store(false)
+	meta := d.userLoginMetadata()
+	meta.Token = ""
 	d.UserLogin.BridgeState.Send(status.BridgeState{
 		StateEvent: status.StateBadCredentials,
 		Error:      DCWebsocketDisconnect4004,
 		UserAction: status.UserActionRelogin,
 	})
+	d.tokenLock.Unlock()
+
+	if stopConnecting != nil {
+		(*stopConnecting)()
+	}
+
+	log := zerolog.Ctx(ctx)
+	log.Info().Msg("Invalidating user login")
 
 	props := d.baseAnalyticsProps(ctx)
 	props["circumstance"] = circumstance
 	d.UserLogin.TrackAnalytics("Discord auth invalidation", props)
 
-	// Empty out the token.
 	log.Debug().Msg("Emptying token")
-	meta := d.UserLogin.Metadata.(*discordid.UserLoginMetadata)
-	meta.Token = ""
 	if err := d.UserLogin.Save(ctx); err != nil {
 		log.Err(err).Msg("Failed to save user login in order to invalidate session")
 	}
+	return true
 }
 
 func (d *DiscordClient) saveRefreshedToken(ctx context.Context, token string) {
+	d.saveLock.Lock()
+	defer d.saveLock.Unlock()
+
+	d.tokenLock.Lock()
 	meta := d.userLoginMetadata()
-	if meta.Token == token {
+	if meta == nil || meta.Token == "" || meta.Token == token {
+		d.tokenLock.Unlock()
 		return
 	}
+	meta.Token = token
+	d.tokenLock.Unlock()
+
 	log := zerolog.Ctx(ctx)
 	log.Info().Msg("Discord sent a refreshed token in READY, saving it")
-	meta.Token = token
 	if err := d.UserLogin.Save(ctx); err != nil {
 		log.Err(err).Msg("Failed to save refreshed token")
 	}
@@ -339,6 +373,10 @@ func (d *DiscordClient) connectRetrying(ctx context.Context, retryCount int, pre
 	}
 
 	if d.connector.proxyConfigured() && !d.updateProxy(ctx, "connect") {
+		if retryCtx.Err() != nil {
+			log.Debug().Msg("Was told to stop connecting")
+			return
+		}
 		d.UserLogin.BridgeState.Send(status.BridgeState{
 			StateEvent: status.StateTransientDisconnect,
 			Error:      DCProxyResolveFail,
@@ -362,7 +400,7 @@ func (d *DiscordClient) connectRetrying(ctx context.Context, retryCount int, pre
 			//
 			// Don't retry.
 			d.tokenInvalidated(ctx, "when connecting")
-		} else {
+		} else if retryCtx.Err() == nil {
 			d.UserLogin.BridgeState.Send(status.BridgeState{
 				StateEvent: status.StateTransientDisconnect,
 				Error:      DCUnknownWebsocketError,
@@ -635,19 +673,28 @@ func (d *DiscordClient) applySingleGuildSettings(s *discordgo.UserGuildSettings)
 }
 
 func (d *DiscordClient) Disconnect() {
-	if stopConnecting := d.stopConnecting.Swap(nil); stopConnecting != nil {
+	d.tokenLock.Lock()
+	stopConnecting := d.stopConnecting.Swap(nil)
+	d.gatewayReady.Store(false)
+	d.tokenLock.Unlock()
+	if stopConnecting != nil {
 		(*stopConnecting)()
 	}
-	d.gatewayReady.Store(false)
 	d.UserLogin.Log.Info().Msg("Disconnecting session")
 	if d.Session != nil {
 		d.Session.Close()
 	}
 }
 
-func (d *DiscordClient) HasToken() bool {
+func (d *DiscordClient) hasTokenLocked() bool {
 	meta := d.userLoginMetadata()
 	return meta != nil && meta.Token != ""
+}
+
+func (d *DiscordClient) HasToken() bool {
+	d.tokenLock.Lock()
+	defer d.tokenLock.Unlock()
+	return d.hasTokenLocked()
 }
 
 func (d *DiscordClient) IsLoggedIn() bool {
@@ -1375,6 +1422,7 @@ func (d *DiscordClient) syncRemoteProfile(ctx context.Context) bool {
 	}
 
 	profile := makeRemoteProfile(me, ghost)
+	d.saveLock.Lock()
 	if d.UserLogin.RemoteName != remoteName {
 		d.UserLogin.RemoteName = remoteName
 		changed = true
@@ -1389,6 +1437,7 @@ func (d *DiscordClient) syncRemoteProfile(ctx context.Context) bool {
 			log.Err(err).Msg("Failed to save UserLogin while updating remote profile")
 		}
 	}
+	d.saveLock.Unlock()
 	return changed
 	// NOTE: For clients to immediately get the new remote profile, you need to
 	// send a bridge state.
@@ -1581,8 +1630,8 @@ func (d *DiscordClient) tapDiscordRESTResponse(req *http.Request, resp *http.Res
 	// response from Discord, so don't block here.
 	ctx := context.Background()
 
-	if resp.StatusCode == http.StatusUnauthorized && d.HasToken() && d.checkingToken.CompareAndSwap(false, true) {
-		go d.checkTokenAfterUnauthorized()
+	if resp.StatusCode == http.StatusUnauthorized && d.stopConnecting.Load() != nil && d.HasToken() && d.checkingToken.CompareAndSwap(false, true) {
+		go d.checkTokenAfterUnauthorized(redactDiscordRESTPath(req.URL.Path))
 	}
 
 	if d.Session != nil && !d.Session.IsUser {
@@ -1609,18 +1658,24 @@ func (d *DiscordClient) tapDiscordRESTResponse(req *http.Request, resp *http.Res
 	d.UserLogin.TrackAnalytics("Discord CAPTCHA challenge", props)
 }
 
-func (d *DiscordClient) checkTokenAfterUnauthorized() {
+func (d *DiscordClient) checkTokenAfterUnauthorized(endpoint string) {
 	defer d.checkingToken.Store(false)
-	log := d.UserLogin.Log.With().Str("action", "check token after unauthorized").Logger()
-	_, err := d.Session.User("@me")
+	log := d.UserLogin.Log.With().
+		Str("action", "check token after unauthorized").
+		Str("endpoint", endpoint).
+		Logger()
+	checkCtx, cancel := context.WithTimeout(d.UserLogin.Bridge.BackgroundCtx, 30*time.Second)
+	defer cancel()
+	_, err := d.Session.User("@me", discordgo.WithContext(checkCtx))
 	var restErr *discordgo.RESTError
 	if !errors.As(err, &restErr) || restErr.Response.StatusCode != http.StatusUnauthorized {
 		log.Warn().Err(err).Msg("Got HTTP 401 from Discord, but fetching @me didn't confirm the token is invalid")
 		return
 	}
-	log.Warn().Msg("Discord rejected the token on REST requests")
-	d.tokenInvalidated(log.WithContext(d.UserLogin.Bridge.BackgroundCtx), "rest unauthorized")
-	d.Disconnect()
+	if d.tokenInvalidated(log.WithContext(d.UserLogin.Bridge.BackgroundCtx), "rest unauthorized") {
+		log.Warn().Msg("Discord rejected the token on REST requests")
+		d.Disconnect()
+	}
 }
 
 func (d *DiscordClient) relationshipWithUserID(userID string) *discordgo.Relationship {

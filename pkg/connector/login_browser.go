@@ -32,6 +32,13 @@ type DiscordBrowserLogin struct {
 
 var _ bridgev2.LoginProcessCookies = (*DiscordBrowserLogin)(nil)
 
+const InitDiscordBrowserJS = `if (/(^|\.)discord\.com$/.test(location.hostname) && /Chrome\//.test(navigator.userAgent) && /Apple/.test(navigator.vendor)) {
+	Object.defineProperty(Navigator.prototype, "vendor", {get: () => "Google Inc.", configurable: true})
+	if (navigator.maxTouchPoints > 0) {
+		Object.defineProperty(Navigator.prototype, "maxTouchPoints", {get: () => 0, configurable: true})
+	}
+}`
+
 const ExtractDiscordTokenJS = `
 new Promise((resolve) => {
 	let mautrixDiscordTokenCheckInterval
@@ -55,8 +62,10 @@ func (dl *DiscordBrowserLogin) Start(ctx context.Context) (*bridgev2.LoginStep, 
 		StepID:       "fi.mau.discord.cookies",
 		Instructions: msgStepCookiesInstructions.Message(),
 		CookiesParams: &bridgev2.LoginCookiesParams{
-			URL:       "https://discord.com/login",
-			UserAgent: "",
+			URL:            "https://discord.com/login",
+			UserAgent:      "",
+			UserAgentHints: []bridgev2.UserAgentHint{bridgev2.UserAgentHintDesktop},
+			InitJS:         InitDiscordBrowserJS,
 			Fields: []bridgev2.LoginCookieField{{
 				ID:       "token",
 				Required: true,

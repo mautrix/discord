@@ -118,7 +118,7 @@ func forceHTTP1ChromeFingerprint(c *req.Client) {
 
 		// NOTE: The ClientHelloID here _must_ match what req's
 		// ImpersonateChrome uses.
-		spec, err := utls.UTLSIdToSpec(utls.HelloChrome_120)
+		spec, err := utls.UTLSIdToSpec(utls.HelloChrome_Auto)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to build Chrome uTLS spec: %w", err)
 		}
@@ -130,7 +130,7 @@ func forceHTTP1ChromeFingerprint(c *req.Client) {
 			// Drop the ALPS (application_settings) extension. Modern Chrome
 			// will stop offering h2 there when ALPN omits it. Match that
 			// behavior.
-			case *utls.ApplicationSettingsExtension:
+			case *utls.ApplicationSettingsExtension, *utls.ApplicationSettingsExtensionNew:
 				continue
 
 			// Patch the ALPN extension to exclusively offer http/1.1.

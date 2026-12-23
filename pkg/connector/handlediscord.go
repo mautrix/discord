@@ -1018,14 +1018,16 @@ func (d *DiscordClient) handleDiscordStateEvent(rawEvt any) {
 
 	switch evt := rawEvt.(type) {
 	case *discordgo.Disconnect:
+		d.tokenLock.Lock()
 		d.gatewayReady.Store(false)
 		d.UserLogin.Log.Warn().Msg("Disconnected from Discord gateway, waiting for discordgo to reconnect")
-		if d.HasToken() {
+		if d.stopConnecting.Load() != nil && d.hasTokenLocked() {
 			d.UserLogin.BridgeState.Send(status.BridgeState{
 				StateEvent: status.StateTransientDisconnect,
 				Error:      DCWebsocketDisconnected,
 			})
 		}
+		d.tokenLock.Unlock()
 	case *discordgo.Resumed:
 		d.gatewayReady.Store(true)
 	case *discordgo.ReadySupplemental:

@@ -220,9 +220,11 @@ func (p *ProvisioningAPI) bridgeGuild(w http.ResponseWriter, r *http.Request, lo
 		return
 	}
 
+	client.saveLock.Lock()
 	alreadyBridged := client.setGuildBridged(guildID, true)
-
-	if err := login.Save(r.Context()); err != nil {
+	err := login.Save(r.Context())
+	client.saveLock.Unlock()
+	if err != nil {
 		p.log.Err(err).Msg("Failed to save login after guild bridge request")
 		mautrix.MUnknown.WithMessage("failed to save login: %v", err).Write(w)
 		return
@@ -383,8 +385,11 @@ func (p *ProvisioningAPI) unbridgeGuild(w http.ResponseWriter, r *http.Request, 
 
 	// Immediately record user intent by committing the change to UserLogin
 	// metadata, even if the portal deletion we're about to attempt fails.
+	client.saveLock.Lock()
 	wasBridged := client.setGuildBridged(guildID, false)
-	if err := login.Save(ctx); err != nil {
+	err := login.Save(ctx)
+	client.saveLock.Unlock()
+	if err != nil {
 		log.Err(err).Msg("Failed to save login after guild unbridge request")
 		mautrix.MUnknown.WithMessage("failed to save login: %v", err).Write(w)
 		return

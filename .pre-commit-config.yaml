@@ -15,6 +15,6 @@ repos:
       - id: go-vet-repo-mod
 
   - repo: https://github.com/beeper/pre-commit-go
-    rev: v0.5.0
+    rev: v0.5.1
     hooks:
       - id: zerolog-ban-msgf

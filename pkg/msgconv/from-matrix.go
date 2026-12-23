@@ -91,6 +91,7 @@ func uploadDiscordAttachment(cli *http.Client, url string, data []byte) error {
 func (mc *MessageConverter) ToDiscord(
 	ctx context.Context,
 	session *discordgo.Session,
+	mediaHTTPClient *http.Client,
 	msg *bridgev2.MatrixMessage,
 	channelID string,
 	refererOpt discordgo.RequestOption,
@@ -220,7 +221,11 @@ func (mc *MessageConverter) ToDiscord(
 		prepared := prep.Attachments[0]
 		att.UploadedFilename = prepared.UploadFilename
 
-		err = uploadDiscordAttachment(session.Client, prepared.UploadURL, mediaData)
+		uploadClient := mediaHTTPClient
+		if uploadClient == nil {
+			uploadClient = session.Client
+		}
+		err = uploadDiscordAttachment(uploadClient, prepared.UploadURL, mediaData)
 		if err != nil {
 			log.Err(err).Msg("Failed to reupload Discord attachment after preparing")
 			return nil, bridgev2.ErrMediaReuploadFailed

@@ -51,9 +51,10 @@ type DiscordClient struct {
 	Session    *discordgo.Session
 	httpClient *http.Client
 
-	stopConnecting atomic.Pointer[context.CancelFunc]
-	gatewayReady   atomic.Bool
-	fullSyncDone   atomic.Bool // inverted (i.e. not needsInitSync) so zero value is "correct"
+	stopConnecting   atomic.Pointer[context.CancelFunc]
+	captchaChallenge atomic.Pointer[pendingCaptcha]
+	gatewayReady     atomic.Bool
+	fullSyncDone     atomic.Bool // inverted (i.e. not needsInitSync) so zero value is "correct"
 	// seenReady is used to discern the initial READY payload from ones
 	// received during reconnections (where resumption is not possible).
 	seenReady atomic.Bool
@@ -235,6 +236,10 @@ func (d *DiscordClient) sendCurrentState(ctx context.Context) {
 		info["vitals"] = vi
 	} else {
 		log.Err(err).Msg("Failed to compute vitals info map, omitting from bridge state")
+	}
+
+	if d.captchaChallenge.Load() != nil {
+		info[status.InfoKeyChallenge] = true
 	}
 
 	if vitals.RequiresUserIntervention() {
@@ -1459,6 +1464,14 @@ func (d *DiscordClient) wrapReceived40002(ctx context.Context, err error) error 
 func (d *DiscordClient) tryWrappingError(ctx context.Context, err error) error {
 	if err == nil {
 		return nil
+	}
+
+	if _, captcha := captchaFromError(ctx, err); captcha != nil {
+		return bridgev2.WrapErrorInStatus(fmt.Errorf("%w: %w", errCaptchaRequired, err)).
+			WithStatus(event.MessageStatusFail).
+			WithIsCertain(true).
+			WithMessage(captchaUnsupportedMessage).
+			WithSendNotice(true)
 	}
 
 	var restErr *discordgo.RESTError

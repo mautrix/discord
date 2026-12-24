@@ -1,3 +1,10 @@
+# v0.7.8 (2026-12-24)
+
+* Bumped minimum Go version to 1.27.
+* Updated Docker image to Alpine 3.25.
+* Fixed lottie stickers when direct media is disabled.
+* Fixed category spaces not being created properly when initially bridging a guild.
+
 # v0.7.7 (2026-08-16)
 
 * Updated Docker image to Alpine 3.24.

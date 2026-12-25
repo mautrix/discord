@@ -1283,7 +1283,13 @@ func (user *User) pushPortalMessage(msg interface{}, typeName, channelID, guildI
 			Msg("Dropping event in unknown channel")
 		return
 	}
-	if mode := user.getGuildBridgingMode(portal.GuildID); mode <= database.GuildBridgeNothing || (portal.MXID == "" && mode <= database.GuildBridgeIfPortalExists) {
+	portalGuildID := portal.GuildID
+	if portalGuildID == "" {
+		// Older portal rows may be missing the guild ID. Fall back to the one
+		// from the event so the bridging mode isn't treated as "everything".
+		portalGuildID = guildID
+	}
+	if mode := user.getGuildBridgingMode(portalGuildID); mode <= database.GuildBridgeNothing || (portal.MXID == "" && mode <= database.GuildBridgeIfPortalExists) {
 		return
 	}
 

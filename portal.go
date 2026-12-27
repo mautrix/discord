@@ -19,6 +19,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf16"
 
 	"github.com/bwmarrin/discordgo"
 	"github.com/gabriel-vasile/mimetype"
@@ -1485,23 +1486,25 @@ func cutBody(body string) string {
 	return output
 }
 
-func (portal *Portal) convertReplyMessageToEmbed(eventID id.EventID, url string) (*discordgo.MessageEmbed, error) {
+func (portal *Portal) convertReplyMessageToEmbed(eventID id.EventID, url string) (*discordgo.MessageEmbed, string, error) {
 	evt, err := portal.getEvent(eventID)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get reply target event: %w", err)
+		return nil, "", fmt.Errorf("failed to get reply target event: %w", err)
 	}
 	content, ok := evt.Content.Parsed.(*event.MessageEventContent)
 	if !ok {
-		return nil, fmt.Errorf("unsupported event type %s / %T", evt.Type.String(), evt.Content.Parsed)
+		return nil, "", fmt.Errorf("unsupported event type %s / %T", evt.Type.String(), evt.Content.Parsed)
 	}
 	content.RemoveReplyFallback()
-	var targetUser string
+	var targetUser, targetDiscordID string
 
 	puppet := portal.bridge.GetPuppetByMXID(evt.Sender)
 	if puppet != nil {
-		targetUser = fmt.Sprintf("<@%s>", puppet.ID)
+		targetDiscordID = puppet.ID
+		targetUser = fmt.Sprintf("<@%s>", targetDiscordID)
 	} else if user := portal.bridge.GetUserByMXID(evt.Sender); user != nil && user.DiscordID != "" {
-		targetUser = fmt.Sprintf("<@%s>", user.DiscordID)
+		targetDiscordID = user.DiscordID
+		targetUser = fmt.Sprintf("<@%s>", targetDiscordID)
 	} else if member := portal.bridge.StateStore.GetMember(portal.MXID, evt.Sender); member != nil && member.Displayname != "" {
 		targetUser = member.Displayname
 	} else {
@@ -1510,7 +1513,35 @@ func (portal *Portal) convertReplyMessageToEmbed(eventID id.EventID, url string)
 	body := escapeDiscordMarkdown(cutBody(content.Body))
 	body = fmt.Sprintf("**[Replying to](%s) %s**\n%s", url, targetUser, body)
 	embed := &discordgo.MessageEmbed{Description: body}
-	return embed, nil
+	return embed, targetDiscordID, nil
+}
+
+// Webhook embeds cannot notify the author of the quoted message. Add a
+// regular mention without widening the existing allowed-mentions policy.
+func addWebhookReplyMention(req *discordgo.MessageSend, discordID string, silentReply bool) {
+	if silentReply || discordID == "" {
+		return
+	}
+	if req.AllowedMentions != nil {
+		if slices.Contains(req.AllowedMentions.Users, discordID) || len(req.AllowedMentions.Users) >= 100 {
+			return
+		}
+	}
+	mention := fmt.Sprintf("<@%s>", discordID)
+	if req.Content != "" {
+		mention += " " + req.Content
+	}
+	// Don't turn an otherwise valid message into a rejected webhook request.
+	if len(utf16.Encode([]rune(mention))) > 2000 {
+		return
+	}
+	if req.AllowedMentions == nil {
+		req.AllowedMentions = &discordgo.MessageAllowedMentions{
+			Parse: []discordgo.AllowedMentionType{},
+		}
+	}
+	req.Content = mention
+	req.AllowedMentions.Users = append(req.AllowedMentions.Users, discordID)
 }
 
 func (portal *Portal) RefererOpt(threadID string) discordgo.RequestOption {
@@ -1631,17 +1662,23 @@ func (portal *Portal) handleMatrixMessage(sender *User, evt *event.Event) {
 
 	replyToMXID := content.RelatesTo.GetNonFallbackReplyTo()
 	var replyToUser id.UserID
+	var replyToDiscordID string
 	if replyToMXID != "" {
 		replyTo := portal.bridge.DB.Message.GetByMXID(portal.Key, replyToMXID)
 		if replyTo != nil && replyTo.ThreadID == threadID {
 			replyToUser = replyTo.SenderMXID
 			if isWebhookSend {
 				messageURL := fmt.Sprintf("https://discord.com/channels/%s/%s/%s", portal.GuildID, channelID, replyTo.DiscordID)
-				embed, err := portal.convertReplyMessageToEmbed(replyTo.MXID, messageURL)
+				embed, targetDiscordID, err := portal.convertReplyMessageToEmbed(replyTo.MXID, messageURL)
 				if err != nil {
 					portal.log.Warn().Err(err).Msg("Failed to convert reply message to embed for webhook send")
 				} else if embed != nil {
 					sendReq.Embeds = []*discordgo.MessageEmbed{embed}
+					// Only ping the actual Discord author, never a relay webhook
+					// or a Discord account linked after the message was sent.
+					if targetDiscordID == replyTo.SenderID && targetDiscordID != portal.RelayWebhookID {
+						replyToDiscordID = targetDiscordID
+					}
 				}
 			} else {
 				sendReq.Reference = &discordgo.MessageReference{
@@ -1718,6 +1755,9 @@ func (portal *Portal) handleMatrixMessage(sender *User, evt *event.Event) {
 		(len(content.Mentions.UserIDs) == 0 || (replyToUser != "" && !slices.Contains(content.Mentions.UserIDs, replyToUser)))
 	if silentReply && sendReq.AllowedMentions != nil {
 		sendReq.AllowedMentions.RepliedUser = false
+	}
+	if isWebhookSend {
+		addWebhookReplyMention(&sendReq, replyToDiscordID, silentReply)
 	}
 	if !isWebhookSend {
 		// AllowedMentions must not be set for real users, and it's also not that useful for personal bots.

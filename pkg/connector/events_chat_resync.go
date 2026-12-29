@@ -67,7 +67,11 @@ func (d *DiscordChatResync) GetChatInfo(ctx context.Context, portal *bridgev2.Po
 }
 
 func (d *DiscordChatResync) ShouldCreatePortal() bool {
-	return d.createPortal && !d.channel.IsSpam
+	if !d.createPortal || d.channel.IsSpam || d.Client.Session == nil || d.Client.Session.State == nil {
+		return false
+	}
+	_, err := d.Client.Session.State.Channel(d.channel.ID)
+	return err == nil
 }
 
 // compareMessageIDs compares two Discord message IDs.

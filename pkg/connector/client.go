@@ -36,6 +36,7 @@ import (
 	"github.com/rs/zerolog"
 	"go.mau.fi/util/exmaps"
 	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/bridgev2/simplevent"
 	"maunium.net/go/mautrix/bridgev2/status"
@@ -1117,6 +1118,10 @@ func (d *DiscordClient) syncGuild(ctx context.Context, guildID string) error {
 			Msg("Cannot sync guild that is not present in state")
 		return errors.New("couldn't find guild in state")
 	}
+	if guild.Unavailable {
+		log.Warn().Msg("Cannot sync unavailable guild")
+		return errors.New("guild is unavailable")
+	}
 
 	if err = d.syncGuildRoles(ctx, guildID, guild.Roles); err != nil {
 		return fmt.Errorf("failed to sync guild roles during guild sync: %w", err)
@@ -1174,9 +1179,66 @@ func (d *DiscordClient) syncGuild(ctx context.Context, guildID string) error {
 		}
 	}
 
+	d.reconcileGuildChannels(ctx, guildID)
+
 	d.subscribeGuild(ctx, guildID)
 
 	return nil
+}
+
+func (d *DiscordClient) reconcileGuildChannels(ctx context.Context, guildID string) {
+	if d.Session == nil || d.Session.State == nil {
+		return
+	}
+	guild, err := d.Session.State.Guild(guildID)
+	if err != nil || guild == nil {
+		return
+	}
+
+	d.Session.State.RLock()
+	if guild.Unavailable || len(guild.Channels) == 0 {
+		d.Session.State.RUnlock()
+		return
+	}
+	guildChannelIDs := make(exmaps.Set[string], len(guild.Channels))
+	for _, ch := range guild.Channels {
+		guildChannelIDs.Add(ch.ID)
+	}
+	d.Session.State.RUnlock()
+
+	log := zerolog.Ctx(ctx)
+	guildKey := d.guildPortalKey(guildID)
+	for portal := range d.existingPortals(ctx) {
+		if portal.PortalKey == guildKey {
+			continue
+		}
+		if portal.Metadata.(*discordid.PortalMetadata).GuildID != guildID {
+			continue
+		}
+		channelID := discordid.ParseChannelPortalID(portal.ID)
+		if guildChannelIDs.Has(channelID) || d.channelWithID(ctx, channelID) != nil {
+			continue
+		}
+		if portal.RoomType == database.RoomTypeSpace {
+			children, err := d.connector.Bridge.GetChildPortals(ctx, portal.PortalKey)
+			if err != nil || len(children) > 0 {
+				continue
+			}
+		}
+		log.Info().
+			Str("deleting_channel_id", channelID).
+			Str("deleting_portal_room_type", string(portal.RoomType)).
+			Stringer("deleting_portal_key", portal.PortalKey).
+			Msg("Deleting portal corresponding to a guild channel that isn't in state")
+		d.UserLogin.QueueRemoteEvent(&simplevent.ChatDelete{
+			EventMeta: simplevent.EventMeta{
+				Type:      bridgev2.RemoteEventChatDelete,
+				PortalKey: portal.PortalKey,
+				Timestamp: time.Now(),
+			},
+			OnlyForMe: true,
+		})
+	}
 }
 
 func (d *DiscordClient) subscribeGuild(ctx context.Context, guildID string) {

@@ -569,6 +569,10 @@ func (d *DiscordClient) handleChannelCreate(ctx context.Context, ch *discordgo.C
 		Str("action", "handle channel create").Logger()
 	ctx = log.WithContext(ctx)
 
+	if d.channelWithID(ctx, ch.ID) == nil {
+		return nil
+	}
+
 	if ch.GuildID == "" {
 		log.Debug().Msg("Private channel was created, creating portal")
 		d.queueChannelResync(ctx, ch.Channel)
@@ -681,14 +685,39 @@ func (d *DiscordClient) handleChannelDelete(ctx context.Context, evt *discordgo.
 		Stringer("deleted_channel_portal_key", portalKey).Logger()
 
 	log.Debug().Msg("Handling channel deletion")
+	if evt.Type == discordgo.ChannelTypeGuildCategory {
+		children, err := d.connector.Bridge.GetChildPortals(ctx, portalKey)
+		if err != nil {
+			return fmt.Errorf("failed to get category child portals: %w", err)
+		}
+		if len(children) > 0 {
+			guildParentID := d.guildPortalKey(evt.GuildID).ID
+			tracker := newPendingEventTracker()
+			for _, child := range children {
+				targetParentID := guildParentID
+				if ch := d.channelWithID(ctx, discordid.ParseChannelPortalID(child.ID)); ch != nil && ch.ParentID != "" && ch.ParentID != evt.ID {
+					if newParent, err := d.connector.Bridge.GetExistingPortalByKey(ctx, d.guildChannelPortalKey(ch.ParentID)); err == nil && newParent != nil {
+						targetParentID = newParent.ID
+					}
+				}
+				d.queueParentReparent(child.PortalKey, targetParentID, tracker)
+			}
+			tracker.finish(ctx, func() {
+				remaining, err := d.connector.Bridge.GetChildPortals(ctx, portalKey)
+				if err != nil || len(remaining) > 0 {
+					return
+				}
+				d.queueChatDelete(portalKey, evt.GuildID)
+			})
+			return nil
+		}
+	}
 	d.queueChatDelete(portalKey, evt.Channel.GuildID)
 
 	return nil
 }
 
 func (d *DiscordClient) queueChatDelete(portalKey networkid.PortalKey, deletedChannelGuildID string) {
-	ts := time.Now()
-
 	onlyForMe := true
 	if !d.connector.Bridge.Config.SplitPortals && deletedChannelGuildID != "" {
 		// When split portals are disabled and a guild channel was deleted,
@@ -696,18 +725,23 @@ func (d *DiscordClient) queueChatDelete(portalKey networkid.PortalKey, deletedCh
 		onlyForMe = false
 	}
 
-	d.UserLogin.QueueRemoteEvent(&simplevent.ChatDelete{
+	d.queueChatDeleteEvent(portalKey, onlyForMe, nil)
+}
+
+func (d *DiscordClient) queueChatDeleteEvent(portalKey networkid.PortalKey, onlyForMe bool, tracker *pendingEventTracker) {
+	evt := &simplevent.ChatDelete{
 		EventMeta: simplevent.EventMeta{
 			Type:      bridgev2.RemoteEventChatDelete,
 			PortalKey: portalKey,
-			Timestamp: ts,
+			Timestamp: time.Now(),
 		},
 		OnlyForMe: onlyForMe,
-		// Do not pass Children: true as deleting a guild channel category
-		// merely detaches the parent_id from all child channels.
-		// CHANNEL_UPDATE events will be dispatched for all child channels,
-		// which should reparent them.
-	})
+	}
+	if tracker != nil {
+		tracker.queue(d.UserLogin, &evt.EventMeta, evt)
+	} else {
+		d.UserLogin.QueueRemoteEvent(evt)
+	}
 }
 
 func (d *DiscordClient) handleThreadUpdate(ctx context.Context, thread *discordgo.Channel) error {
@@ -1254,6 +1288,12 @@ func (d *DiscordClient) handleDiscordEvent(rawEvt any) {
 		if evt.Unavailable {
 			break
 		}
+		if d.fullSyncDone.Load() && d.guildIsBridged(evt.ID) {
+			if err := d.syncGuild(ctx, evt.ID); err != nil {
+				log.Err(err).Str("guild_id", evt.ID).Msg("Failed to sync guild from guild create event")
+			}
+			break
+		}
 		if err := d.syncGuildRoles(ctx, evt.ID, evt.Roles); err != nil {
 			log.Err(err).Str("guild_id", evt.ID).Msg("Failed to sync guild roles from guild create event")
 		}
@@ -1287,6 +1327,9 @@ func (d *DiscordClient) handleDiscordEvent(rawEvt any) {
 			log.Err(err).Msg("Failed to handle channel create")
 		}
 	case *discordgo.ChannelUpdate:
+		if d.channelWithID(ctx, evt.ID) == nil {
+			return
+		}
 		bridged, _ := d.channelIsBridged(ctx, evt.ID)
 		if !bridged {
 			return
@@ -1303,7 +1346,7 @@ func (d *DiscordClient) handleDiscordEvent(rawEvt any) {
 		if err != nil {
 			log.Err(err).Msg("Failed to look up existing portal for deleted channel")
 			return
-		} else if existingPortal == nil || existingPortal.MXID == "" {
+		} else if existingPortal == nil {
 			return
 		}
 		if err := d.handleChannelDelete(ctx, evt); err != nil {

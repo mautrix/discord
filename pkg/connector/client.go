@@ -36,6 +36,7 @@ import (
 	"github.com/rs/zerolog"
 	"go.mau.fi/util/exmaps"
 	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/bridgev2/simplevent"
 	"maunium.net/go/mautrix/bridgev2/status"
@@ -423,6 +424,12 @@ func (d *DiscordClient) orderedEventChannelID(event any) string {
 
 func eventChannelID(event any) string {
 	switch evt := event.(type) {
+	case *discordgo.ChannelCreate:
+		return channelEventID(evt.Channel)
+	case *discordgo.ChannelUpdate:
+		return channelEventID(evt.Channel)
+	case *discordgo.ChannelDelete:
+		return channelEventID(evt.Channel)
 	case *discordgo.MessageCreate:
 		return messageChannelID(evt.Message)
 	case *discordgo.MessageUpdate:
@@ -445,6 +452,13 @@ func eventChannelID(event any) string {
 		return evt.ChannelID
 	}
 	return ""
+}
+
+func channelEventID(ch *discordgo.Channel) string {
+	if ch == nil {
+		return ""
+	}
+	return ch.ID
 }
 
 func messageChannelID(msg *discordgo.Message) string {
@@ -1101,12 +1115,74 @@ func (d *DiscordClient) shouldBridgeChannel(
 	return d.canSeeGuildChannel(ctx, ch)
 }
 
+const categoryCleanupWaitTimeout = 10 * time.Second
+
+type pendingEventTracker struct {
+	remaining atomic.Int32
+	doneCh    chan struct{}
+	closeOnce sync.Once
+}
+
+func newPendingEventTracker() *pendingEventTracker {
+	t := &pendingEventTracker{
+		doneCh: make(chan struct{}),
+	}
+	t.remaining.Store(1)
+	return t
+}
+
+func (t *pendingEventTracker) markDone() {
+	if t.remaining.Add(-1) == 0 {
+		t.closeOnce.Do(func() {
+			close(t.doneCh)
+		})
+	}
+}
+
+func (t *pendingEventTracker) queue(login *bridgev2.UserLogin, meta *simplevent.EventMeta, evt bridgev2.RemoteEvent) {
+	var once sync.Once
+	done := func() {
+		once.Do(t.markDone)
+	}
+	t.remaining.Add(1)
+	meta.PostHandleFunc = func(context.Context, *bridgev2.Portal) {
+		done()
+	}
+	if res := login.QueueRemoteEvent(evt); !res.Queued {
+		done()
+	}
+}
+
+func (t *pendingEventTracker) finish(ctx context.Context, onDone func()) {
+	t.markDone()
+	if t.remaining.Load() == 0 {
+		onDone()
+		return
+	}
+	go func() {
+		timer := time.NewTimer(categoryCleanupWaitTimeout)
+		defer timer.Stop()
+		select {
+		case <-t.doneCh:
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+		onDone()
+	}()
+}
+
 func (d *DiscordClient) syncGuild(ctx context.Context, guildID string) error {
 	log := zerolog.Ctx(ctx).With().
 		Str("guild_id", guildID).
 		Str("action", "bridge guild").
 		Logger()
 	ctx = log.WithContext(ctx)
+
+	if d.Session == nil || d.Session.State == nil {
+		log.Warn().Msg("Cannot sync guild without session state")
+		return errors.New("session state is not initialized")
+	}
 
 	guild, err := d.Session.State.Guild(guildID)
 	if errors.Is(err, discordgo.ErrStateNotFound) || guild == nil {
@@ -1118,20 +1194,39 @@ func (d *DiscordClient) syncGuild(ctx context.Context, guildID string) error {
 		return errors.New("couldn't find guild in state")
 	}
 
-	if err = d.syncGuildRoles(ctx, guildID, guild.Roles); err != nil {
+	existingCategories, existingCategoryChildren, existingChannels, childCategory := d.guildChildPortals(ctx, guildID)
+
+	d.Session.State.RLock()
+	unavailable := guild.Unavailable
+	roles := slices.Clone(guild.Roles)
+	channels := slices.Clone(guild.Channels)
+	threads := slices.Clone(guild.Threads)
+	d.Session.State.RUnlock()
+
+	if unavailable {
+		log.Warn().Msg("Cannot sync unavailable guild")
+		return nil
+	}
+
+	if err = d.syncGuildRoles(ctx, guildID, roles); err != nil {
 		return fmt.Errorf("failed to sync guild roles during guild sync: %w", err)
 	}
 
 	// Synchronously guarantee the proper creation of the guild space portal so
 	// child rooms are born with the correct `m.bridge` state.
-	portalKey := d.guildPortalKey(guild.ID)
+	portalKey := d.guildPortalKey(guildID)
 	if err := d.ensurePortal(ctx, portalKey, nil); err != nil {
 		return fmt.Errorf("failed to ensure guild space portal: %w", err)
 	}
 
+	guildChannelIDs := make(exmaps.Set[string], len(channels))
 	visibleCategoryIDs := make(exmaps.Set[string])
-	visibleChannels := make([]*discordgo.Channel, 0, len(guild.Channels))
-	for _, guildCh := range guild.Channels {
+	visibleChannels := make([]*discordgo.Channel, 0, len(channels))
+	for _, guildCh := range channels {
+		guildChannelIDs.Add(guildCh.ID)
+		if d.channelWithID(ctx, guildCh.ID) == nil {
+			continue
+		}
 		if !d.shouldBridgeChannel(ctx, guildCh) {
 			continue
 		}
@@ -1140,6 +1235,7 @@ func (d *DiscordClient) syncGuild(ctx context.Context, guildID string) error {
 			visibleCategoryIDs.Add(guildCh.ParentID)
 		}
 	}
+	ensuredCategoryIDs := make(exmaps.Set[string], len(visibleCategoryIDs))
 	// Synchronously guarantee the proper creation of category space portals
 	// for the same reason that we do so for guild space portals.
 	//
@@ -1159,15 +1255,20 @@ func (d *DiscordClient) syncGuild(ctx context.Context, guildID string) error {
 			log.Err(err).Msg("Failed to ensure category space, proceeding")
 			// FIXME The children of this category channel will still be synced
 			// but with bogus `m.bridge` state.
+		} else {
+			ensuredCategoryIDs.Add(categoryID)
 		}
 	}
+
+	d.reconcileGuildChannels(ctx, guildID, existingCategories, existingCategoryChildren, existingChannels, childCategory, guildChannelIDs, ensuredCategoryIDs)
+
 	// Now that all possible parent spaces exist, we can fan out the syncing of
 	// all guild channels we can see.
 	for _, visibleCh := range visibleChannels {
 		d.queueChannelResync(ctx, visibleCh)
 	}
 
-	for _, thread := range guild.Threads {
+	for _, thread := range threads {
 		err = d.upsertThreadInfoFromChannel(ctx, thread)
 		if err != nil {
 			log.Err(err).Str("thread_id", thread.ID).Msg("Failed to cache thread info during guild sync")
@@ -1177,6 +1278,159 @@ func (d *DiscordClient) syncGuild(ctx context.Context, guildID string) error {
 	d.subscribeGuild(ctx, guildID)
 
 	return nil
+}
+
+func (d *DiscordClient) guildChildPortals(
+	ctx context.Context,
+	guildID string,
+) (
+	categories []*bridgev2.Portal,
+	categoryChildren map[networkid.PortalKey][]*bridgev2.Portal,
+	channels []*bridgev2.Portal,
+	childCategory map[networkid.PortalKey]networkid.PortalKey,
+) {
+	guildKey := d.guildPortalKey(guildID)
+	directChildren, err := d.connector.Bridge.GetChildPortals(ctx, guildKey)
+	if err != nil {
+		zerolog.Ctx(ctx).Err(err).Msg("Failed to get guild child portals")
+		return nil, nil, nil, nil
+	}
+
+	categoryChildren = make(map[networkid.PortalKey][]*bridgev2.Portal)
+	childCategory = make(map[networkid.PortalKey]networkid.PortalKey)
+	for _, child := range directChildren {
+		isCategory := child.RoomType == database.RoomTypeSpace
+		var subChildren []*bridgev2.Portal
+		if isCategory || child.MXID == "" {
+			subChildren, err = d.connector.Bridge.GetChildPortals(ctx, child.PortalKey)
+			if err != nil {
+				zerolog.Ctx(ctx).Err(err).Stringer("category_portal_key", child.PortalKey).Msg("Failed to get category child portals")
+				if isCategory {
+					categories = append(categories, child)
+					continue
+				}
+			} else if len(subChildren) > 0 {
+				isCategory = true
+			}
+		}
+		if isCategory {
+			categories = append(categories, child)
+			categoryChildren[child.PortalKey] = subChildren
+			for _, sub := range subChildren {
+				childCategory[sub.PortalKey] = child.PortalKey
+				channels = append(channels, sub)
+			}
+		} else {
+			channels = append(channels, child)
+		}
+	}
+	return categories, categoryChildren, channels, childCategory
+}
+
+func (d *DiscordClient) reconcileGuildChannels(
+	ctx context.Context,
+	guildID string,
+	existingCategories []*bridgev2.Portal,
+	existingCategoryChildren map[networkid.PortalKey][]*bridgev2.Portal,
+	existingChannels []*bridgev2.Portal,
+	childCategory map[networkid.PortalKey]networkid.PortalKey,
+	guildChannelIDs exmaps.Set[string],
+	ensuredCategoryIDs exmaps.Set[string],
+) {
+	if len(guildChannelIDs) == 0 {
+		return
+	}
+
+	log := zerolog.Ctx(ctx)
+	guildKey := d.guildPortalKey(guildID)
+
+	var staleCategories []*bridgev2.Portal
+	staleCategoryKeys := make(exmaps.Set[networkid.PortalKey])
+	for _, cat := range existingCategories {
+		if !guildChannelIDs.Has(discordid.ParseChannelPortalID(cat.ID)) {
+			staleCategories = append(staleCategories, cat)
+			staleCategoryKeys.Add(cat.PortalKey)
+		}
+	}
+
+	var tracker *pendingEventTracker
+	if len(staleCategories) > 0 {
+		tracker = newPendingEventTracker()
+	}
+
+	for _, portal := range existingChannels {
+		channelID := discordid.ParseChannelPortalID(portal.ID)
+		if guildChannelIDs.Has(channelID) {
+			continue
+		}
+		log.Info().
+			Str("deleting_channel_id", channelID).
+			Str("deleting_portal_room_type", string(portal.RoomType)).
+			Stringer("deleting_portal_key", portal.PortalKey).
+			Msg("Deleting portal corresponding to a guild channel that isn't in state")
+		var childTracker *pendingEventTracker
+		if tracker != nil {
+			if parentCat, ok := childCategory[portal.PortalKey]; ok && staleCategoryKeys.Has(parentCat) {
+				childTracker = tracker
+			}
+		}
+		d.queueChatDeleteEvent(portal.PortalKey, true, childTracker)
+	}
+
+	if len(staleCategories) == 0 {
+		return
+	}
+
+	for _, cat := range staleCategories {
+		catID := discordid.ParseChannelPortalID(cat.ID)
+		for _, child := range existingCategoryChildren[cat.PortalKey] {
+			childID := discordid.ParseChannelPortalID(child.ID)
+			if !guildChannelIDs.Has(childID) {
+				continue
+			}
+			targetParentID := guildKey.ID
+			if ch := d.channelWithID(ctx, childID); ch != nil && ch.ParentID != "" && ch.ParentID != catID && ensuredCategoryIDs.Has(ch.ParentID) {
+				targetParentID = discordid.MakeChannelPortalIDWithID(ch.ParentID)
+			}
+			d.queueParentReparent(child.PortalKey, targetParentID, tracker)
+		}
+	}
+
+	tracker.finish(ctx, func() {
+		for _, cat := range staleCategories {
+			children, err := d.connector.Bridge.GetChildPortals(ctx, cat.PortalKey)
+			if err != nil || len(children) > 0 {
+				continue
+			}
+			log.Info().
+				Str("deleting_channel_id", discordid.ParseChannelPortalID(cat.ID)).
+				Str("deleting_portal_room_type", string(cat.RoomType)).
+				Stringer("deleting_portal_key", cat.PortalKey).
+				Msg("Deleting portal corresponding to a guild channel that isn't in state")
+			d.queueChatDeleteEvent(cat.PortalKey, true, nil)
+		}
+	})
+}
+
+func (d *DiscordClient) queueParentReparent(portalKey networkid.PortalKey, parentID networkid.PortalID, tracker *pendingEventTracker) {
+	evt := &simplevent.ChatInfoChange{
+		EventMeta: simplevent.EventMeta{
+			Type:         bridgev2.RemoteEventChatInfoChange,
+			PortalKey:    portalKey,
+			OnlyExisting: true,
+			Timestamp:    time.Now(),
+		},
+		ChatInfoChange: &bridgev2.ChatInfoChange{
+			ChatInfo: &bridgev2.ChatInfo{
+				ParentID: &parentID,
+			},
+		},
+	}
+	if tracker != nil {
+		tracker.queue(d.UserLogin, &evt.EventMeta, evt)
+	} else {
+		d.UserLogin.QueueRemoteEvent(evt)
+	}
 }
 
 func (d *DiscordClient) subscribeGuild(ctx context.Context, guildID string) {
@@ -1320,7 +1574,7 @@ func (d *DiscordClient) guildSettingsForGuildID(guildID string) *discordgo.UserG
 }
 
 func (d *DiscordClient) channelWithID(ctx context.Context, channelID string) *discordgo.Channel {
-	if d.Session == nil {
+	if d.Session == nil || d.Session.State == nil {
 		return nil
 	}
 

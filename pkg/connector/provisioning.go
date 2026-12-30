@@ -98,8 +98,9 @@ func (p *ProvisioningAPI) makeHandler(handler provHandler, enforceLoggedIn bool)
 
 		if !client.IsLoggedIn() && enforceLoggedIn {
 			mautrix.RespError{
-				ErrCode: ErrCodeNotConnected,
-				Err:     "not logged in to discord",
+				ErrCode:    ErrCodeNotConnected,
+				Err:        "not logged in to discord",
+				StatusCode: http.StatusBadRequest,
 			}.Write(w)
 			return
 		}
@@ -399,8 +400,9 @@ func (p *ProvisioningAPI) unbridgeGuild(w http.ResponseWriter, r *http.Request, 
 	}
 	if guildPortal == nil || guildPortal.MXID == "" {
 		mautrix.RespError{
-			ErrCode: ErrCodeGuildNotBridged,
-			Err:     "guild is not bridged",
+			ErrCode:    ErrCodeGuildNotBridged,
+			Err:        "guild is not bridged",
+			StatusCode: http.StatusNotFound,
 		}.Write(w)
 		return
 	}
@@ -412,8 +414,9 @@ func (p *ProvisioningAPI) unbridgeGuild(w http.ResponseWriter, r *http.Request, 
 			return
 		} else if up == nil {
 			mautrix.RespError{
-				ErrCode: ErrCodeGuildNotBridged,
-				Err:     "guild is not bridged",
+				ErrCode:    ErrCodeGuildNotBridged,
+				Err:        "guild is not bridged",
+				StatusCode: http.StatusNotFound,
 			}.Write(w)
 			return
 		}

@@ -48,6 +48,19 @@ const (
 	ErrCodePostLoginConnFailed   = "FI.MAU.DISCORD.POST_LOGIN_CONNECTION_FAILED"
 )
 
+var (
+	ErrNotConnected = mautrix.RespError{
+		ErrCode:    ErrCodeNotConnected,
+		Err:        "not logged in to discord",
+		StatusCode: http.StatusForbidden,
+	}
+	ErrGuildNotBridged = mautrix.RespError{
+		ErrCode:    ErrCodeGuildNotBridged,
+		Err:        "guild is not bridged",
+		StatusCode: http.StatusNotFound,
+	}
+)
+
 type ProvisioningAPI struct {
 	log       zerolog.Logger
 	connector *DiscordConnector
@@ -97,10 +110,7 @@ func (p *ProvisioningAPI) makeHandler(handler provHandler, enforceLoggedIn bool)
 		client := login.Client.(*DiscordClient)
 
 		if !client.IsLoggedIn() && enforceLoggedIn {
-			mautrix.RespError{
-				ErrCode: ErrCodeNotConnected,
-				Err:     "not logged in to discord",
-			}.Write(w)
+			ErrNotConnected.Write(w)
 			return
 		}
 
@@ -397,24 +407,29 @@ func (p *ProvisioningAPI) unbridgeGuild(w http.ResponseWriter, r *http.Request, 
 		mautrix.MUnknown.WithMessage("failed to get portal: %v", err).Write(w)
 		return
 	}
-	if guildPortal == nil || guildPortal.MXID == "" {
-		mautrix.RespError{
-			ErrCode: ErrCodeGuildNotBridged,
-			Err:     "guild is not bridged",
-		}.Write(w)
+	if guildPortal == nil {
+		if wasBridged {
+			log.Info().Msg("Unbridged guild without an existing portal")
+			exhttp.WriteJSONResponse(w, 200, map[string]any{
+				"success": true,
+			})
+			return
+		}
+		ErrGuildNotBridged.Write(w)
 		return
 	}
 	if !wasBridged {
+		if guildPortal.MXID == "" {
+			ErrGuildNotBridged.Write(w)
+			return
+		}
 		up, err := p.connector.Bridge.DB.UserPortal.Get(ctx, login.UserLogin, portalKey)
 		if err != nil {
 			log.Err(err).Msg("Failed to get user portal for guild")
 			mautrix.MUnknown.WithMessage("failed to get user portal: %v", err).Write(w)
 			return
 		} else if up == nil {
-			mautrix.RespError{
-				ErrCode: ErrCodeGuildNotBridged,
-				Err:     "guild is not bridged",
-			}.Write(w)
+			ErrGuildNotBridged.Write(w)
 			return
 		}
 	}

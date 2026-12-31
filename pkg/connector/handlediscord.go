@@ -1413,6 +1413,7 @@ func (d *DiscordClient) handleDiscordEvent(rawEvt any) {
 			}
 		}
 
+		d.userCache.UpdateWithMessage(evt.Message)
 		wrappedEvt := d.wrapDiscordMessage(ctx, evt.Message, route, bridgev2.RemoteEventEdit)
 		wrappedEvt.LogContext = func(c zerolog.Context) zerolog.Context {
 			return addMessageUpdateLogContext(c, evt.Message)

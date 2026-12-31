@@ -91,20 +91,31 @@ func (uc *UserCache) UpdateWithMessages(msgs []*discordgo.Message) []string {
 
 	collectedUsers := map[string]*discordgo.User{}
 	for _, msg := range msgs {
-		collectedUsers[msg.Author.ID] = msg.Author
+		if msg == nil {
+			continue
+		}
+		if msg.Author != nil && msg.Author.ID != "" && msg.Author.Username != "" {
+			collectedUsers[msg.Author.ID] = msg.Author
+		}
 
 		referenced := msg.ReferencedMessage
-		if referenced != nil && referenced.Author != nil {
+		if referenced != nil && referenced.Author != nil && referenced.Author.ID != "" && referenced.Author.Username != "" {
 			collectedUsers[referenced.Author.ID] = referenced.Author
 		}
 
 		for _, mentioned := range msg.Mentions {
-			collectedUsers[mentioned.ID] = mentioned
+			if mentioned != nil && mentioned.ID != "" && mentioned.Username != "" {
+				collectedUsers[mentioned.ID] = mentioned
+			}
 		}
 
 		// Message snapshots lack `author` entirely and seemingly have an empty
 		// `mentions` array, even when the original message actually mentions
 		// someone.
+	}
+
+	if len(collectedUsers) == 0 {
+		return []string{}
 	}
 
 	uc.lock.Lock()

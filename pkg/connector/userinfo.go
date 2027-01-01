@@ -18,7 +18,9 @@ package connector
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 
 	"github.com/bwmarrin/discordgo"
 	"github.com/rs/zerolog"
@@ -73,13 +75,56 @@ func (d *DiscordClient) IsThisUser(ctx context.Context, userID networkid.UserID)
 	return userID == discordid.UserLoginIDToUserID(d.UserLogin.ID)
 }
 
+func canRefreshDiscordUser(u *discordgo.User) bool {
+	return u != nil && u.ID != "" && u.ID != discordid.DeletedGuildUserID && u.Discriminator != "0000"
+}
+
+func defaultUserAvatarURL(u *discordgo.User) string {
+	defaultUser := *u
+	defaultUser.Avatar = ""
+	return defaultUser.AvatarURL("256")
+}
+
+func isHTTPNotFound(err error) bool {
+	var statusErr httpStatusError
+	return errors.As(err, &statusErr) && statusErr.statusCode == http.StatusNotFound
+}
+
 func (d *DiscordClient) makeUserAvatar(u *discordgo.User) *bridgev2.Avatar {
-	url := u.AvatarURL("256")
+	user := *u
+	url := user.AvatarURL("256")
 
 	return &bridgev2.Avatar{
 		ID: discordid.MakeAvatarID(url),
 		Get: func(ctx context.Context) ([]byte, error) {
-			return httpGet(ctx, d.httpClient, url, "user avatar")
+			data, err := httpGet(ctx, d.httpClient, url, "user avatar")
+			if err == nil || !isHTTPNotFound(err) || user.Avatar == "" {
+				return data, err
+			}
+
+			target := &user
+			if canRefreshDiscordUser(&user) {
+				fresh, refreshErr := d.userCache.RefreshAvatar(ctx, user.ID, user.Avatar)
+				if refreshErr != nil {
+					return nil, refreshErr
+				}
+				if fresh != nil {
+					target = fresh
+					if fresh.Avatar != user.Avatar {
+						freshURL := fresh.AvatarURL("256")
+						data, err = httpGet(ctx, d.httpClient, freshURL, "user avatar")
+						if err == nil || !isHTTPNotFound(err) || fresh.Avatar == "" {
+							return data, err
+						}
+					}
+				}
+			}
+
+			zerolog.Ctx(ctx).Debug().
+				Str("user_id", target.ID).
+				Str("avatar", target.Avatar).
+				Msg("User avatar returned 404, falling back to default avatar")
+			return httpGet(ctx, d.httpClient, defaultUserAvatarURL(target), "user avatar")
 		},
 	}
 }

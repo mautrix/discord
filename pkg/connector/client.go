@@ -1194,6 +1194,15 @@ func (d *DiscordClient) subscribeGuild(ctx context.Context, guildID string) {
 	}
 }
 
+type httpStatusError struct {
+	thing      string
+	statusCode int
+}
+
+func (e httpStatusError) Error() string {
+	return fmt.Sprintf("failed to download %s: got HTTP %d", e.thing, e.statusCode)
+}
+
 func httpGet(ctx context.Context, httpClient *http.Client, url, thing string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -1206,7 +1215,7 @@ func httpGet(ctx context.Context, httpClient *http.Client, url, thing string) ([
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode > 300 {
-		return nil, fmt.Errorf("failed to download %s: got HTTP %d", thing, resp.StatusCode)
+		return nil, httpStatusError{thing: thing, statusCode: resp.StatusCode}
 	}
 
 	data, err := io.ReadAll(resp.Body)

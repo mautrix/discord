@@ -224,6 +224,63 @@ func (uc *UserCache) Resolve(ctx context.Context, userID string) *discordgo.User
 	return user
 }
 
+func (uc *UserCache) RefreshAvatar(ctx context.Context, userID, failedAvatar string) (*discordgo.User, error) {
+	if uc == nil || uc.session == nil || userID == "" {
+		return nil, nil
+	}
+
+	uc.lock.Lock()
+	cachedUser, present := uc.cache[userID]
+	if cachedUser != nil && cachedUser.Avatar != failedAvatar {
+		res := cloneUser(cachedUser)
+		uc.lock.Unlock()
+		return res, nil
+	} else if present && cachedUser == nil {
+		uc.lock.Unlock()
+		return nil, nil
+	}
+	uc.lock.Unlock()
+
+	log := zerolog.Ctx(ctx).With().
+		Str("action", "refresh user").
+		Str("user_id", userID).Logger()
+
+	log.Trace().Msg("Refreshing user")
+	user, err := uc.session.User(userID, discordgo.WithContext(ctx))
+
+	var restError *discordgo.RESTError
+	if errors.As(err, &restError) && restError.Response != nil {
+		switch restError.Response.StatusCode {
+		case http.StatusNotFound:
+			log.Info().Msg("Tried to refresh a user that doesn't exist, caching nonexistence")
+			uc.lock.Lock()
+			if current, exists := uc.cache[userID]; !exists || (current != nil && current.Avatar == failedAvatar) {
+				uc.cache[userID] = nil
+			}
+			uc.lock.Unlock()
+			return nil, nil
+		case http.StatusForbidden:
+			log.Debug().Err(err).Msg("Forbidden from refreshing user")
+			return nil, nil
+		}
+	}
+	if err != nil {
+		log.Err(err).Msg("Failed to refresh user")
+		return nil, err
+	}
+	if user == nil {
+		return nil, nil
+	}
+
+	uc.lock.Lock()
+	defer uc.lock.Unlock()
+	if current, exists := uc.cache[userID]; exists && current != nil && current.Avatar != failedAvatar {
+		return cloneUser(current), nil
+	}
+	uc.cache[userID] = cloneUser(user)
+	return cloneUser(user), nil
+}
+
 func cloneUser(user *discordgo.User) *discordgo.User {
 	if user == nil {
 		return nil

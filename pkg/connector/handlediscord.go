@@ -874,6 +874,15 @@ func (d *DiscordClient) handlePresenceUpdate(ctx context.Context, evt *discordgo
 		return
 	}
 
+	log = log.With().
+		Bool("presence_avatar_present", evt.UserAvatarPresent).
+		Bool("presence_avatar_set", user.Avatar != "").
+		Bool("presence_global_name_present", evt.UserGlobalNamePresent).
+		Bool("ghost_has_avatar_mxc", ghost.AvatarMXC != "").
+		Bool("ghost_avatar_set", ghost.AvatarSet).
+		Logger()
+	ctx = log.WithContext(ctx)
+
 	log.Trace().Msg("Dispatching ghost info update after profile change")
 	ghost.UpdateInfo(ctx, d.getUserInfo(ctx, merged))
 }

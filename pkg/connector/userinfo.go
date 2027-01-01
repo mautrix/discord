@@ -18,7 +18,9 @@ package connector
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/bwmarrin/discordgo"
 	"github.com/rs/zerolog"
@@ -75,11 +77,27 @@ func (d *DiscordClient) IsThisUser(ctx context.Context, userID networkid.UserID)
 
 func (d *DiscordClient) makeUserAvatar(u *discordgo.User) *bridgev2.Avatar {
 	url := u.AvatarURL("256")
+	userID := u.ID
+	userBot := u.Bot
+	userDiscriminator := u.Discriminator
+	avatarHash := u.Avatar
 
 	return &bridgev2.Avatar{
 		ID: discordid.MakeAvatarID(url),
 		Get: func(ctx context.Context) ([]byte, error) {
-			return httpGet(ctx, d.httpClient, url, "user avatar")
+			data, err := httpGet(ctx, d.httpClient, url, "user avatar")
+			if err != nil && !errors.Is(err, context.Canceled) {
+				zerolog.Ctx(ctx).Warn().
+					Err(err).
+					Str("discord_user_id", userID).
+					Bool("user_bot", userBot).
+					Str("user_discriminator", userDiscriminator).
+					Str("avatar_hash", avatarHash).
+					Bool("avatar_animated", strings.HasPrefix(avatarHash, "a_")).
+					Str("avatar_url", url).
+					Msg("Failed to download user avatar")
+			}
+			return data, err
 		},
 	}
 }

@@ -18,7 +18,6 @@ package connector
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"strconv"
 	"time"
@@ -114,9 +113,7 @@ func (d *DiscordClient) FetchMessages(ctx context.Context, fetchParams bridgev2.
 		msgs, err = d.Session.ChannelMessages(channelID, count, beforeID, afterID, "", refererOpt)
 	}
 	<-d.historyFetchSem
-	var restErr *discordgo.RESTError
-	if errors.As(err, &restErr) && restErr.Message != nil &&
-		(restErr.Message.Code == discordgo.ErrCodeMissingAccess || restErr.Message.Code == discordgo.ErrCodeUnknownChannel || restErr.Message.Code == errCodeMissingAgeGatedAccess) {
+	if isInaccessibleChannelError(err) {
 		log.Warn().Err(err).Msg("Channel history is inaccessible, nothing to backfill")
 		return &bridgev2.FetchMessagesResponse{
 			Forward: fetchParams.Forward,

@@ -61,6 +61,9 @@ type DiscordClient struct {
 	markedOpened     map[string]time.Time
 	markedOpenedLock sync.Mutex
 
+	inaccessiblePostStarters     map[string]time.Time
+	inaccessiblePostStartersLock sync.Mutex
+
 	channelEvents     map[string][]any
 	channelEventsLock sync.Mutex
 
@@ -116,13 +119,14 @@ func (d *DiscordConnector) LoadUserLogin(ctx context.Context, login *bridgev2.Us
 		Session:   session,
 		// This HTTP client is quickly overridden by a proxied version (when
 		// one is configured).
-		httpClient:      d.Bridge.GetHTTPClientSettings().Compile(),
-		userCache:       NewUserCache(session),
-		guildSettings:   make(map[string]*discordgo.UserGuildSettings),
-		readStates:      make(map[string]*discordgo.ReadState),
-		relationships:   make(map[string]*discordgo.Relationship),
-		historyFetchSem: make(chan struct{}, maxConcurrentHistoryFetches),
-		channelEvents:   make(map[string][]any),
+		httpClient:               d.Bridge.GetHTTPClientSettings().Compile(),
+		userCache:                NewUserCache(session),
+		guildSettings:            make(map[string]*discordgo.UserGuildSettings),
+		readStates:               make(map[string]*discordgo.ReadState),
+		relationships:            make(map[string]*discordgo.Relationship),
+		historyFetchSem:          make(chan struct{}, maxConcurrentHistoryFetches),
+		channelEvents:            make(map[string][]any),
+		inaccessiblePostStarters: make(map[string]time.Time),
 	}
 	login.Client = &cl
 
@@ -180,6 +184,9 @@ func (d *DiscordClient) Connect(ctx context.Context) {
 	d.Session.HeartbeatSession = meta.HeartbeatSession
 
 	d.markedOpened = make(map[string]time.Time)
+	d.inaccessiblePostStartersLock.Lock()
+	d.inaccessiblePostStarters = make(map[string]time.Time)
+	d.inaccessiblePostStartersLock.Unlock()
 
 	d.connectRetrying(context.WithoutCancel(ctx), 0, nil)
 }
@@ -1500,6 +1507,14 @@ const (
 func isUnknownMessage(err error) bool {
 	var restErr *discordgo.RESTError
 	return errors.As(err, &restErr) && restErr.Message != nil && restErr.Message.Code == discordgo.ErrCodeUnknownMessage
+}
+
+func isInaccessibleChannelError(err error) bool {
+	var restErr *discordgo.RESTError
+	return errors.As(err, &restErr) && restErr.Message != nil &&
+		(restErr.Message.Code == discordgo.ErrCodeMissingAccess ||
+			restErr.Message.Code == discordgo.ErrCodeUnknownChannel ||
+			restErr.Message.Code == errCodeMissingAgeGatedAccess)
 }
 
 func wrapRejection(err error, reason event.MessageStatusReason, message string) error {

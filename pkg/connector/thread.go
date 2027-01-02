@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/bwmarrin/discordgo"
 	"github.com/rs/zerolog"
@@ -203,6 +204,48 @@ func (d *DiscordClient) startThreadFromMatrix(
 	return ch.ID, nil
 }
 
+const (
+	inaccessiblePostStarterCooldown = time.Hour
+	maxInaccessiblePostStarters     = 1024
+)
+
+func (d *DiscordClient) isPostStarterInaccessible(threadChannelID string) bool {
+	d.inaccessiblePostStartersLock.Lock()
+	defer d.inaccessiblePostStartersLock.Unlock()
+	until, ok := d.inaccessiblePostStarters[threadChannelID]
+	if !ok {
+		return false
+	}
+	if time.Now().After(until) {
+		delete(d.inaccessiblePostStarters, threadChannelID)
+		return false
+	}
+	return true
+}
+
+func (d *DiscordClient) markPostStarterInaccessible(threadChannelID string) {
+	now := time.Now()
+	d.inaccessiblePostStartersLock.Lock()
+	defer d.inaccessiblePostStartersLock.Unlock()
+	if d.inaccessiblePostStarters == nil {
+		d.inaccessiblePostStarters = make(map[string]time.Time)
+	}
+	if _, ok := d.inaccessiblePostStarters[threadChannelID]; !ok && len(d.inaccessiblePostStarters) >= maxInaccessiblePostStarters {
+		for id, until := range d.inaccessiblePostStarters {
+			if now.After(until) {
+				delete(d.inaccessiblePostStarters, id)
+			}
+		}
+		for id := range d.inaccessiblePostStarters {
+			if len(d.inaccessiblePostStarters) < maxInaccessiblePostStarters {
+				break
+			}
+			delete(d.inaccessiblePostStarters, id)
+		}
+	}
+	d.inaccessiblePostStarters[threadChannelID] = now.Add(inaccessiblePostStarterCooldown)
+}
+
 func (d *DiscordClient) queueMissingPostStarter(ctx context.Context, msg *discordgo.Message, route *router.Route) {
 	thread := route.FromThread
 	if thread == nil || thread.RootMessageID == "" || thread.RootMessageID == msg.ID {
@@ -210,6 +253,9 @@ func (d *DiscordClient) queueMissingPostStarter(ctx context.Context, msg *discor
 	}
 	parent := d.channelWithID(ctx, route.PortalChannelID)
 	if !isPostChannel(parent) {
+		return
+	}
+	if d.isPostStarterInaccessible(thread.ThreadChannelID) {
 		return
 	}
 	log := zerolog.Ctx(ctx).With().Str("post_channel_id", thread.ThreadChannelID).Logger()
@@ -223,7 +269,12 @@ func (d *DiscordClient) queueMissingPostStarter(ctx context.Context, msg *discor
 	msgs, err := d.Session.ChannelMessages(thread.ThreadChannelID, 1, "", "", thread.RootMessageID,
 		makeDiscordReferer(parent.GuildID, parent.ID, thread.ThreadChannelID))
 	if err != nil {
-		log.Err(err).Msg("Failed to fetch post starter message")
+		if isInaccessibleChannelError(err) {
+			d.markPostStarterInaccessible(thread.ThreadChannelID)
+			log.Warn().Err(err).Msg("Post starter message is inaccessible, skipping fetch")
+		} else {
+			log.Err(err).Msg("Failed to fetch post starter message")
+		}
 		return
 	}
 	for _, starter := range msgs {

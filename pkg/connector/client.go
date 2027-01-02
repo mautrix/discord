@@ -820,7 +820,7 @@ func (d *DiscordClient) syncPrivateChannels(ctx context.Context) {
 	newDmsSynced := 0
 	for _, dm := range dms {
 		// Empty channels get a portal when their first message arrives.
-		if dm.LastMessageID == "" || resyncedExistingPrivateChannels.Has(dm.ID) {
+		if dm.LastMessageID == "" || dm.IsSpam || resyncedExistingPrivateChannels.Has(dm.ID) {
 			continue
 		}
 		log.Debug().Str("channel_id", dm.ID).Msg("Syncing private channel without portal")

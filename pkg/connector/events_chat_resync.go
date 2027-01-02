@@ -35,9 +35,10 @@ type DiscordChatResync struct {
 }
 
 var (
-	_ bridgev2.RemoteChatResyncWithInfo       = (*DiscordChatResync)(nil)
-	_ bridgev2.RemoteChatResyncBackfill       = (*DiscordChatResync)(nil)
-	_ bridgev2.RemoteEventThatMayCreatePortal = (*DiscordChatResync)(nil)
+	_ bridgev2.RemoteChatResyncWithInfo          = (*DiscordChatResync)(nil)
+	_ bridgev2.RemoteChatResyncBackfill          = (*DiscordChatResync)(nil)
+	_ bridgev2.RemoteEventThatMayCreatePortal    = (*DiscordChatResync)(nil)
+	_ bridgev2.RemoteEventForExistingPortalsOnly = (*DiscordChatResync)(nil)
 )
 
 func (d *DiscordChatResync) AddLogContext(c zerolog.Context) zerolog.Context {
@@ -68,6 +69,10 @@ func (d *DiscordChatResync) GetChatInfo(ctx context.Context, portal *bridgev2.Po
 
 func (d *DiscordChatResync) ShouldCreatePortal() bool {
 	return d.createPortal && !d.channel.IsSpam
+}
+
+func (d *DiscordChatResync) OnlyExistingPortals() bool {
+	return !d.ShouldCreatePortal()
 }
 
 // compareMessageIDs compares two Discord message IDs.

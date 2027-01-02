@@ -69,7 +69,7 @@ func (d *DiscordConnector) GetCapabilities() *bridgev2.NetworkGeneralCapabilitie
 }
 
 func (d *DiscordConnector) GetBridgeInfoVersion() (info, caps int) {
-	return 1, 9
+	return 1, 10
 }
 
 /*func supportedIfFFmpeg() event.CapabilitySupportLevel {
@@ -80,7 +80,7 @@ func (d *DiscordConnector) GetBridgeInfoVersion() (info, caps int) {
 }*/
 
 func capID() string {
-	base := "fi.mau.discord.capabilities.2026_12_16"
+	base := "fi.mau.discord.capabilities.2027_01_02"
 	if ffmpeg.Supported() {
 		return base + "+ffmpeg"
 	}
@@ -90,7 +90,7 @@ func capID() string {
 const MaxTextLength = 2000
 const MaxTextLengthNitro = 4000
 
-const MaxFileSize = 10 * 1024 * 1024
+const MaxFileSize = 20 * 1024 * 1024
 
 func userMaxFileSize(premiumType discordgo.UserPremiumType) int64 {
 	switch premiumType {

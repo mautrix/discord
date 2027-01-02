@@ -213,7 +213,7 @@ func (d *DiscordClient) queueMissingPostStarter(ctx context.Context, msg *discor
 		return
 	}
 	log := zerolog.Ctx(ctx).With().Str("post_channel_id", thread.ThreadChannelID).Logger()
-	existing, err := d.connector.Bridge.DB.Message.GetFirstPartByID(ctx, route.PortalKey.Receiver, discordid.MakeMessageID(thread.RootMessageID))
+	existing, err := d.connector.Bridge.DB.Message.GetFirstThreadMessage(ctx, route.PortalKey, discordid.MakeMessageID(thread.RootMessageID))
 	if err != nil {
 		log.Err(err).Msg("Failed to check for post starter message")
 		return
@@ -221,9 +221,13 @@ func (d *DiscordClient) queueMissingPostStarter(ctx context.Context, msg *discor
 		return
 	}
 	msgs, err := d.Session.ChannelMessages(thread.ThreadChannelID, 1, "", "", thread.RootMessageID,
-		makeDiscordReferer(parent.GuildID, parent.ID, thread.ThreadChannelID))
+		makeDiscordReferer(parent.GuildID, parent.ID, thread.ThreadChannelID), discordgo.WithContext(ctx))
 	if err != nil {
-		log.Err(err).Msg("Failed to fetch post starter message")
+		if isInaccessibleChannelError(err) {
+			log.Warn().Err(err).Msg("Post starter message is inaccessible, skipping fetch")
+		} else {
+			log.Err(err).Msg("Failed to fetch post starter message")
+		}
 		return
 	}
 	for _, starter := range msgs {

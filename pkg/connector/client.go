@@ -1475,6 +1475,8 @@ func (d *DiscordClient) tryWrappingError(ctx context.Context, err error) error {
 		return wrapRejection(err, event.MessageStatusNoPermission, "Discord doesn't allow messaging this user because you don't share a server with them. "+discordDMHelpURL)
 	case discordgo.ErrCodeMissingPermissions, discordgo.ErrCodeMissingAccess:
 		return wrapRejection(err, event.MessageStatusNoPermission, "You don't have permission to do that in this Discord channel.")
+	case errCodeMissingAgeGatedAccess:
+		return wrapRejection(err, event.MessageStatusNoPermission, "You don't have access to age-restricted content in this Discord channel.")
 	case discordgo.ErrCodeCannotReplyWithoutPermissionToReadMessageHistory:
 		return wrapRejection(err, event.MessageStatusNoPermission, "You need permission to read the message history in this channel to reply.")
 	case discordgo.ErrCodeUnknownMessage:
@@ -1500,6 +1502,14 @@ const (
 func isUnknownMessage(err error) bool {
 	var restErr *discordgo.RESTError
 	return errors.As(err, &restErr) && restErr.Message != nil && restErr.Message.Code == discordgo.ErrCodeUnknownMessage
+}
+
+func isInaccessibleChannelError(err error) bool {
+	var restErr *discordgo.RESTError
+	return errors.As(err, &restErr) && restErr.Message != nil &&
+		(restErr.Message.Code == discordgo.ErrCodeMissingAccess ||
+			restErr.Message.Code == discordgo.ErrCodeUnknownChannel ||
+			restErr.Message.Code == errCodeMissingAgeGatedAccess)
 }
 
 func wrapRejection(err error, reason event.MessageStatusReason, message string) error {

@@ -74,9 +74,15 @@ type DiscordMessage struct {
 	ThreadRootID *networkid.MessageID
 }
 
+var _ bridgev2.RemoteEventForExistingPortalsOnly = (*DiscordMessage)(nil)
+
 func (m *DiscordMessage) ShouldCreatePortal() bool {
 	// Do not create a portal merely to bridge a message deletion or edit.
 	return m.Type == bridgev2.RemoteEventMessage && (m.route.FromChannel == nil || !m.route.FromChannel.IsSpam)
+}
+
+func (m *DiscordMessage) OnlyExistingPortals() bool {
+	return !m.ShouldCreatePortal()
 }
 
 func (m *DiscordMessage) ConvertEdit(
@@ -570,6 +576,10 @@ func (d *DiscordClient) handleChannelCreate(ctx context.Context, ch *discordgo.C
 	ctx = log.WithContext(ctx)
 
 	if ch.GuildID == "" {
+		if ch.IsSpam {
+			log.Debug().Msg("Ignoring creation of spam private channel")
+			return nil
+		}
 		log.Debug().Msg("Private channel was created, creating portal")
 		d.queueChannelResync(ctx, ch.Channel)
 	} else {
@@ -1134,7 +1144,7 @@ func (d *DiscordClient) handleRelationshipChange(ctx context.Context, userID, ni
 		return
 	}
 	if portal == nil || portal.MXID == "" {
-		if friendRequest {
+		if friendRequest && !ch.IsSpam {
 			d.queueChannelResync(ctx, ch)
 		}
 		return
@@ -1358,7 +1368,7 @@ func (d *DiscordClient) handleDiscordEvent(rawEvt any) {
 		}
 		ctx, log := messageCtx(ctx, evt.Message)
 		inBridgedChannel, route := d.channelIsBridged(ctx, evt.ChannelID)
-		isDM := route != nil && route.FromChannel != nil && channelIsPrivate(route.FromChannel)
+		isDM := route != nil && route.FromChannel != nil && channelIsPrivate(route.FromChannel) && !route.FromChannel.IsSpam
 		if !inBridgedChannel && !isDM && route != nil {
 			portalCh := d.channelWithID(ctx, route.PortalChannelID)
 			if d.shouldBridgeChannel(ctx, portalCh) {

@@ -186,6 +186,18 @@ func (d *DiscordClient) getChannelName(ch *discordgo.Channel) *string {
 	return &name
 }
 
+func (d *DiscordClient) GetPrivateChannelName(ch *discordgo.Channel) string {
+	if ch == nil || !channelIsPrivate(ch) {
+		return ""
+	}
+	if ch.Type == discordgo.ChannelTypeDM || d.connector.Config.channelNameTemplate != nil {
+		if name := d.getChannelName(ch); name != nil && *name != "" {
+			return *name
+		}
+	}
+	return d.getChannelNameParams(ch).Recipients()
+}
+
 // getChannelChatInfo computes [bridgev2.ChatInfo] for a guild channel or private (DM or group DM) channel.
 func (d *DiscordClient) getChannelChatInfo(ctx context.Context, ch *discordgo.Channel) (*bridgev2.ChatInfo, error) {
 	var roomType database.RoomType

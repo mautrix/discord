@@ -21,7 +21,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"html"
 	"mime"
@@ -479,80 +478,124 @@ func (mc *MessageConverter) discordMentions(msg *discordgo.Message, source *brid
 	return mentions
 }
 
-var errForwardedPortalNotFound = errors.New("containing portal for forwarded message doesn't exist")
+type privateChannelNameProvider interface {
+	GetPrivateChannelName(ch *discordgo.Channel) string
+}
+
+func (mc *MessageConverter) forwardedPortalName(
+	ctx context.Context,
+	portal *bridgev2.Portal,
+	source *bridgev2.UserLogin,
+	forwardedFromPortal *database.Portal,
+	route *router.Route,
+) string {
+	if forwardedFromPortal != nil {
+		if forwardedFromPortal.Name != "" {
+			return forwardedFromPortal.Name
+		}
+		if forwardedFromPortal.RoomType == database.RoomTypeDM && forwardedFromPortal.OtherUserID != "" {
+			if ghost, err := mc.Bridge.GetExistingGhostByID(ctx, forwardedFromPortal.OtherUserID); err == nil && ghost != nil && ghost.Name != "" {
+				return ghost.Name
+			}
+		}
+	}
+	if portal.Receiver != "" && portal.Receiver == source.ID && route != nil && route.FromChannel != nil {
+		if provider, ok := source.Client.(privateChannelNameProvider); ok {
+			return provider.GetPrivateChannelName(route.FromChannel)
+		}
+	}
+	return ""
+}
 
 func (mc *MessageConverter) forwardedMessageOrigLink(ctx context.Context, portal *bridgev2.Portal, source *bridgev2.UserLogin, msg *discordgo.Message, msgTSText string) (string, error) {
-	router, ok := source.Client.(router.Router)
-	if !ok {
-		return "", fmt.Errorf("network api can't route") // impossible?
-	}
-	route, err := router.Route(ctx, msg.MessageReference.ChannelID)
-	if err != nil {
-		return "", fmt.Errorf("couldn't route forwarded message: %w", err)
-	}
-
-	forwardedFromPortal, err := mc.Bridge.DB.Portal.GetByKey(ctx, route.PortalKey)
-	if err != nil {
-		return "", fmt.Errorf("couldn't get containing portal for forwarded message: %w", err)
-	}
-	if forwardedFromPortal == nil || (forwardedFromPortal.Receiver != "" && forwardedFromPortal.Receiver != portal.Receiver) {
-		return "", errForwardedPortalNotFound
-	}
-
-	origMessage, err := mc.Bridge.DB.Message.GetFirstPartByID(ctx, source.ID, discordid.MakeMessageID(msg.MessageReference.MessageID))
-	if err != nil {
-		return "", fmt.Errorf("couldn't get forwarded message from db: %w", err)
-	}
-
-	if origMessage != nil {
-		// We've bridged the message that was forwarded, so we can link to it directly.
-		return fmt.Sprintf(
-			`<a href="%s">%s • %s</a>`,
-			forwardedFromPortal.MXID.EventURI(origMessage.MXID, mc.Bridge.Matrix.ServerName()),
-			html.EscapeString(forwardedFromPortal.Name),
-			msgTSText,
-		), nil
+	ref := msg.MessageReference
+	var route *router.Route
+	var forwardedFromPortal *database.Portal
+	if ref.ChannelID != "" {
+		rtr, ok := source.Client.(router.Router)
+		if !ok {
+			return "", fmt.Errorf("network api can't route")
+		}
+		var err error
+		route, err = rtr.Route(ctx, ref.ChannelID)
+		if err != nil {
+			return "", fmt.Errorf("couldn't route forwarded message: %w", err)
+		}
+		forwardedFromPortal, err = mc.Bridge.DB.Portal.GetByKey(ctx, route.PortalKey)
+		if err != nil {
+			return "", fmt.Errorf("couldn't get containing portal for forwarded message: %w", err)
+		}
+		if forwardedFromPortal != nil && forwardedFromPortal.PortalKey != portal.PortalKey {
+			isPrivate := forwardedFromPortal.RoomType == database.RoomTypeDM || forwardedFromPortal.RoomType == database.RoomTypeGroupDM
+			if (forwardedFromPortal.Receiver != "" && forwardedFromPortal.Receiver != portal.Receiver) || (isPrivate && portal.Receiver == "") {
+				forwardedFromPortal = nil
+			}
+		}
 	}
 
-	if forwardedFromPortal.MXID != "" {
-		// We don't have the message but we have the portal (and it has a room),
-		// so link to that.
+	portalName := mc.forwardedPortalName(ctx, portal, source, forwardedFromPortal, route)
+
+	if forwardedFromPortal != nil && forwardedFromPortal.MXID != "" {
+		label := portalName
+		if label == "" {
+			if forwardedFromPortal.RoomType == database.RoomTypeDM {
+				label = "Direct Message"
+			} else {
+				label = "unknown channel"
+			}
+		}
+		var origMessage *database.Message
+		if ref.MessageID != "" {
+			var err error
+			origMessage, err = mc.Bridge.DB.Message.GetFirstPartByID(ctx, forwardedFromPortal.Receiver, discordid.MakeMessageID(ref.MessageID))
+			if err != nil {
+				return "", fmt.Errorf("couldn't get forwarded message from db: %w", err)
+			}
+		}
+		if origMessage != nil && origMessage.Room == forwardedFromPortal.PortalKey && origMessage.MXID != "" && !origMessage.HasFakeMXID() {
+			return fmt.Sprintf(
+				`<a href="%s">%s • %s</a>`,
+				html.EscapeString(forwardedFromPortal.MXID.EventURI(origMessage.MXID, mc.Bridge.Matrix.ServerName()).MatrixToURL()),
+				html.EscapeString(label),
+				msgTSText,
+			), nil
+		}
 		return fmt.Sprintf(
 			`<a href="%s">%s</a> • %s`,
-			forwardedFromPortal.MXID.URI(mc.Bridge.Matrix.ServerName()),
-			html.EscapeString(forwardedFromPortal.Name),
+			html.EscapeString(forwardedFromPortal.MXID.URI(mc.Bridge.Matrix.ServerName()).MatrixToURL()),
+			html.EscapeString(label),
 			msgTSText,
 		), nil
-	} else if forwardedFromPortal.Name != "" {
-		// We only have the name of the portal.
-		return fmt.Sprintf("%s • %s", html.EscapeString(forwardedFromPortal.Name), msgTSText), nil
 	}
 
-	// Give up if we don't have the message nor any portal information.
-	return "", fmt.Errorf("couldn't resolve forwarded message link")
+	label := cmp.Or(portalName, "unknown channel")
+	if ref.ChannelID != "" && ref.MessageID != "" {
+		zerolog.Ctx(ctx).Debug().Msg("Forwarded message is from a channel without a bridged room, linking to Discord")
+		discordURL := fmt.Sprintf(
+			"https://discord.com/channels/%s/%s/%s",
+			url.PathEscape(cmp.Or(ref.GuildID, "@me")),
+			url.PathEscape(ref.ChannelID),
+			url.PathEscape(ref.MessageID),
+		)
+		return fmt.Sprintf(
+			`<a href="%s">%s</a> • %s`,
+			html.EscapeString(discordURL),
+			html.EscapeString(label),
+			msgTSText,
+		), nil
+	}
+	return fmt.Sprintf("%s • %s", html.EscapeString(label), msgTSText), nil
 }
 
 func (mc *MessageConverter) forwardedMessageHTMLPart(ctx context.Context, portal *bridgev2.Portal, source *bridgev2.UserLogin, msg, snapshot *discordgo.Message) string {
-	log := zerolog.Ctx(ctx)
-
 	var forwardedHTML string
 	if !isPlainGifMessage(snapshot) {
 		forwardedHTML = mc.renderDiscordMarkdownOnlyHTMLNoUnwrap(ctx, portal, source, snapshot.Content, true)
 	}
 	msgTSText := snapshot.Timestamp.Format("2006-01-02 15:04 MST")
 	origLink, err := mc.forwardedMessageOrigLink(ctx, portal, source, msg, msgTSText)
-	if errors.Is(err, errForwardedPortalNotFound) {
-		log.Debug().Msg("Forwarded message is from a channel without a portal, linking to Discord")
-		ref := msg.MessageReference
-		origLink = fmt.Sprintf(
-			`<a href="https://discord.com/channels/%s/%s/%s">unknown channel</a> • %s`,
-			cmp.Or(ref.GuildID, "@me"),
-			ref.ChannelID,
-			ref.MessageID,
-			msgTSText,
-		)
-	} else if err != nil {
-		log.Err(err).Msg("Failed to render original link to forwarded message, using generic placeholder")
+	if err != nil {
+		zerolog.Ctx(ctx).Err(err).Msg("Failed to render original link to forwarded message, using generic placeholder")
 		origLink = fmt.Sprintf("unknown channel • %s", msgTSText)
 	}
 

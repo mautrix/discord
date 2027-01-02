@@ -504,7 +504,7 @@ func (mc *MessageConverter) forwardedMessageOrigLink(ctx context.Context, portal
 		return "", fmt.Errorf("couldn't get forwarded message from db: %w", err)
 	}
 
-	if origMessage != nil {
+	if origMessage != nil && forwardedFromPortal.MXID != "" {
 		// We've bridged the message that was forwarded, so we can link to it directly.
 		return fmt.Sprintf(
 			`<a href="%s">%s • %s</a>`,
@@ -528,8 +528,7 @@ func (mc *MessageConverter) forwardedMessageOrigLink(ctx context.Context, portal
 		return fmt.Sprintf("%s • %s", html.EscapeString(forwardedFromPortal.Name), msgTSText), nil
 	}
 
-	// Give up if we don't have the message nor any portal information.
-	return "", fmt.Errorf("couldn't resolve forwarded message link")
+	return "", errForwardedPortalNotFound
 }
 
 func (mc *MessageConverter) forwardedMessageHTMLPart(ctx context.Context, portal *bridgev2.Portal, source *bridgev2.UserLogin, msg, snapshot *discordgo.Message) string {
